@@ -1,0 +1,41 @@
+# Scientific datasets, SFTs, ephemerides, and raw parameter files (NEVER commit)
+*.sft
+*.npy
+*.npz
+*.dat
+*.dat.gz
+*.hdf5
+*.h5
+*.gwf
+*.cfg
+*.par
+
+# Pipeline runtime / demo output directories
+data/
+outputs/
+demo_output/
+artifacts/
+
+# Python bytecode & packaging
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Virtual environments & test/type caches
+.venv/
+venv/
+ENV/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Editor & OS artifacts
+.ipynb_checkpoints/
+.DS_Store
+*.swp

@@ -1,0 +1,80 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cw-templated-pipeline"
+version = "1.0.0"
+description = "Coherent Frequency-Domain Templated Matched-Filter Pipeline for LIGO O4 Continuous-Wave Hardware Injection Verification"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+authors = [
+    { name = "Preet Baxi" }
+]
+keywords = [
+    "gravitational-waves",
+    "ligo",
+    "continuous-waves",
+    "matched-filtering",
+    "signal-processing",
+    "pulsars",
+    "scientific-computing",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Astronomy",
+    "Topic :: Scientific/Engineering :: Physics",
+]
+dependencies = [
+    "numpy>=1.24.0",
+]
+
+[project.optional-dependencies]
+viz = [
+    "matplotlib>=3.7.0",
+    "astropy>=5.3.0",
+]
+igwn = [
+    "lalsuite>=7.15",
+    "astropy>=5.3.0",
+    "matplotlib>=3.7.0",
+]
+dev = [
+    "pytest>=7.4.0",
+    "ruff>=0.4.0",
+    "mypy>=1.8.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/preetb1199/cw-templated-pipeline"
+Repository = "https://github.com/preetb1199/cw-templated-pipeline"
+Issues = "https://github.com/preetb1199/cw-templated-pipeline/issues"
+
+[project.scripts]
+cw-templated = "cw_templated.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.mypy]
+python_version = "3.10"
+strict = true
+ignore_missing_imports = true

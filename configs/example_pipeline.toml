@@ -1,0 +1,25 @@
+# Example configuration for the O4 Continuous-Wave Templated Verification Pipeline.
+# All paths are generic and configurable; no datasets or cluster paths are bundled.
+
+[run]
+name = "O4"
+start_date = "2023-05-24"
+end_date = "2025-11-18"
+detectors = ["H1", "L1"]
+gating_modes = ["Ungated", "Gated"]
+workers = 8
+
+[sft]
+tsft_seconds = 1800
+narrowband_hz = 2.0
+power_capture_threshold = 0.99
+off_source_sidebands = 5
+
+[paths]
+# Replace with local directory paths when running against SFT archives
+upstream_sft_root = "./workspace/upstream_sfts"
+segments_root = "./workspace/segments"
+archive_root = "./workspace/prepared_archive"
+output_root = "./workspace/reports"
+earth_ephemeris = "./workspace/ephemerides/earth_ephem.dat.gz"
+sun_ephemeris = "./workspace/ephemerides/sun_ephem.dat.gz"
