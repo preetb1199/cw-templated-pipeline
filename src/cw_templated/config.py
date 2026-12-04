@@ -1,23 +1,30 @@
-"""Declarative TOML and programmatic configuration for the CW Templated Pipeline."""
+"""
+Declarative TOML and programmatic configuration for the CW Templated Pipeline.
+
+Decouples all filesystem paths, observing-run date bounds, detector selections, and
+spectral hyperparameters from analysis code so zero environment-specific paths are hardcoded.
+"""
 
 from __future__ import annotations
 
+import ast
 import datetime
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-try:
-    import tomllib  # Python 3.11+
-except ModuleNotFoundError:  # pragma: no cover
-    tomllib = None  # type: ignore[assignment]
-
 from cw_templated.models import Detector, GatingMode
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:  # pragma: no cover - Python 3.10 standard-library fallback
+    tomllib = None
 
 
 @dataclass(frozen=True, slots=True)
 class SFTConfig:
-    """Spectral and matched-filter hyperparameters."""
+    """Spectral windowing and matched-filter background estimation hyperparameters."""
 
     tsft_seconds: int = 1800
     narrowband_hz: float = 2.0
@@ -37,7 +44,7 @@ class SFTConfig:
 
 @dataclass(frozen=True, slots=True)
 class PathConfig:
-    """Environment-agnostic filesystem layout for archives, segments, and reports."""
+    """Environment-agnostic filesystem layout for SFT archives, segments, and reports."""
 
     upstream_sft_root: Path
     segments_root: Path
@@ -48,6 +55,7 @@ class PathConfig:
 
     @classmethod
     def from_workspace(cls, workspace_dir: Path) -> PathConfig:
+        """Construct standard subdirectories beneath a single root workspace folder."""
         base = workspace_dir.resolve()
         return cls(
             upstream_sft_root=base / "upstream_sfts",
@@ -80,6 +88,7 @@ class PipelineConfig:
 
     @classmethod
     def default(cls, workspace_dir: str | Path = "./workspace") -> PipelineConfig:
+        """Return default O4 full-run parameters rooted under `workspace_dir`."""
         return cls(
             run_name="O4",
             start_date=datetime.date(2023, 5, 24),
@@ -93,13 +102,13 @@ class PipelineConfig:
 
     @classmethod
     def from_toml(cls, toml_path: str | Path) -> PipelineConfig:
-        """Load pipeline configuration from a TOML file."""
+        """Load and validate pipeline configuration from a declarative `.toml` file."""
         path = Path(toml_path)
-        raw_bytes = path.read_bytes()
-        if tomllib is not None:
-            data: dict[str, Any] = tomllib.loads(raw_bytes.decode("utf-8"))
-        else:  # pragma: no cover - lightweight fallback for Python 3.10 without tomli
-            data = _minimal_toml_parse(raw_bytes.decode("utf-8"))
+        raw_text = path.read_text(encoding="utf-8")
+        if sys.version_info >= (3, 11):
+            data: dict[str, Any] = tomllib.loads(raw_text)
+        else:  # pragma: no cover
+            data = _minimal_toml_parse(raw_text)
 
         run_sec = data.get("run", {})
         sft_sec = data.get("sft", {})
@@ -115,6 +124,11 @@ class PipelineConfig:
         detectors = tuple(Detector(d) for d in run_sec.get("detectors", ["H1", "L1"]))
         modes = tuple(GatingMode(m) for m in run_sec.get("gating_modes", ["Ungated", "Gated"]))
 
+        up_root = _resolve(path_sec.get("upstream_sft_root", "./upstream_sfts"))
+        seg_root = _resolve(path_sec.get("segments_root", "./segments"))
+        arc_root = _resolve(path_sec.get("archive_root", "./prepared_archive"))
+        out_root = _resolve(path_sec.get("output_root", "./reports"))
+
         return cls(
             run_name=str(run_sec.get("name", "O4")),
             start_date=datetime.date.fromisoformat(run_sec.get("start_date", "2023-05-24")),
@@ -129,14 +143,10 @@ class PipelineConfig:
                 off_source_sidebands=int(sft_sec.get("off_source_sidebands", 5)),
             ),
             paths=PathConfig(
-                upstream_sft_root=_resolve(path_sec.get("upstream_sft_root", "./upstream_sfts"))
-                or (base_dir / "upstream_sfts"),
-                segments_root=_resolve(path_sec.get("segments_root", "./segments"))
-                or (base_dir / "segments"),
-                archive_root=_resolve(path_sec.get("archive_root", "./prepared_archive"))
-                or (base_dir / "prepared_archive"),
-                output_root=_resolve(path_sec.get("output_root", "./reports"))
-                or (base_dir / "reports"),
+                upstream_sft_root=up_root or (base_dir / "upstream_sfts"),
+                segments_root=seg_root or (base_dir / "segments"),
+                archive_root=arc_root or (base_dir / "prepared_archive"),
+                output_root=out_root or (base_dir / "reports"),
                 earth_ephemeris=_resolve(path_sec.get("earth_ephemeris")),
                 sun_ephemeris=_resolve(path_sec.get("sun_ephemeris")),
             ),
@@ -144,9 +154,7 @@ class PipelineConfig:
 
 
 def _minimal_toml_parse(text: str) -> dict[str, Any]:
-    """Minimal dependency-free parser for flat [section] TOML files on Python 3.10."""
-    import ast
-
+    """Dependency-free parser for flat `[section]` TOML files on Python 3.10."""
     result: dict[str, Any] = {}
     current: dict[str, Any] = result
     for raw_line in text.splitlines():

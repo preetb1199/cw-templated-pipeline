@@ -19,9 +19,9 @@ from numpy.typing import NDArray
 from cw_templated.models import EnsembleCalibrationSummary, PulsarRecoverySeries
 
 GPS_EPOCH_UTC = datetime.datetime(1980, 1, 6, 0, 0, 0, tzinfo=datetime.timezone.utc)
-GPS_LEAP_SECONDS = 18  # UTC-GPS offset applicable across O4 (2023-2026)
+GPS_LEAP_SECONDS = 18  # UTC-GPS leap-second offset applicable across O4 (2023-2026)
 
-# Cohesive publication palette (high contrast & colorblind-accessible)
+# Cohesive publication palette (high contrast & Okabe-Ito colorblind-accessible)
 COLOR_RECOVERED = "#0F3D75"  # Deep navy
 COLOR_INJECTED = "#D81B60"  # Crimson magenta
 COLOR_WEIGHTED_MEAN = "#E68A00"  # Warm amber
@@ -31,9 +31,11 @@ COLOR_ERR = "#9AA5B1"  # Cool silver-slate
 
 
 def gps_to_utc_datetimes(gps_epochs: NDArray[np.int64]) -> list[datetime.datetime]:
-    """Convert GPS integer timestamps to timezone-naive UTC datetimes without requiring Astropy."""
+    """Convert GPS integer epochs to timezone-naive UTC datetimes without requiring Astropy."""
     return [
-        (GPS_EPOCH_UTC + datetime.timedelta(seconds=int(g) - GPS_LEAP_SECONDS)).replace(tzinfo=None)
+        (GPS_EPOCH_UTC + datetime.timedelta(seconds=int(g) - GPS_LEAP_SECONDS)).replace(
+            tzinfo=None
+        )
         for g in gps_epochs
     ]
 
@@ -46,8 +48,8 @@ def logsafe_asymmetric_yerr(
     eps: float = 1e-32,
 ) -> NDArray[np.float64]:
     """
-    Construct asymmetric (2, N) error-bar arrays safe for logarithmic y-axes so
-    that `y - yerr_low` stays strictly positive even at low SNR.
+    Construct asymmetric `(2, N)` error-bar arrays safe for logarithmic y-axes so
+    that `y - yerr_low` stays strictly positive even at modest SNR.
     """
     y_arr = np.asarray(y, dtype=np.float64)
     s_arr = np.abs(np.asarray(sigma, dtype=np.float64))
@@ -59,6 +61,7 @@ def logsafe_asymmetric_yerr(
 
 
 def _configure_publication_style(plt: Any) -> None:
+    """Apply consistent journal-style Matplotlib rcParams across all figure builders."""
     plt.rcParams.update(
         {
             "figure.dpi": 150,
@@ -85,12 +88,13 @@ def _configure_publication_style(plt: Any) -> None:
 
 
 def _style_grid(ax: Any) -> None:
+    """Render subtle major/minor background reference grids."""
     ax.grid(True, which="major", linestyle="--", linewidth=0.55, color="#CBD2D9", alpha=0.8)
     ax.grid(True, which="minor", linestyle=":", linewidth=0.4, color="#E4E7EB", alpha=0.7)
 
 
 def _alternating_offsets(n_points: int) -> list[tuple[int, int, str]]:
-    """Deterministic staggered label offsets preventing annotation collisions across frequency."""
+    """Return staggered `(dx, dy, va)` label offsets preventing callout collisions."""
     pattern = [
         (0, 9, "bottom"),
         (0, -11, "top"),
@@ -106,8 +110,8 @@ def plot_pulsar_diagnostics(
     """
     Render the 3 core per-pulsar coherent time-series diagnostic figures:
       1. Cumulative SNR growth (Recovered vs. Expected)
-      2. 3-panel Coherent Quadrature (Cos, Sin, Phase) evolution
-      3. Cumulative Inverse-Variance Weighted h0 convergence
+      2. 3-panel Coherent Quadrature (`Cos`, `Sin`, `Phase`) evolution
+      3. Cumulative Inverse-Variance Weighted `h0` convergence
     """
     import matplotlib
 
@@ -128,7 +132,7 @@ def plot_pulsar_diagnostics(
 
     saved: dict[str, Path] = {}
 
-    # 1. Cumulative SNR
+    # 1. Cumulative SNR time series
     fig1, ax1 = plt.subplots(figsize=(8.0, 4.8))
     ax1.errorbar(
         utc_times,
@@ -154,8 +158,9 @@ def plot_pulsar_diagnostics(
     ax1.set_title(f"{header}\nCumulative Coherent Signal-to-Noise Ratio")
     ax1.set_ylabel("Cumulative SNR")
     ax1.set_xlabel("Observation Time [UTC]")
-    ax1.xaxis.set_major_locator(mdates.AutoDateLocator())
-    ax1.xaxis.set_major_formatter(mdates.ConciseDateFormatter(ax1.xaxis.get_major_locator()))
+    loc1 = mdates.AutoDateLocator()
+    ax1.xaxis.set_major_locator(loc1)
+    ax1.xaxis.set_major_formatter(mdates.ConciseDateFormatter(loc1))
     ax1.legend(loc="upper left")
     _style_grid(ax1)
     fig1.tight_layout()
@@ -164,7 +169,7 @@ def plot_pulsar_diagnostics(
     plt.close(fig1)
     saved["snr"] = p_snr
 
-    # 2. 3-Panel Quadrature (Cos / Sin / Phase)
+    # 2. 3-Panel Quadrature (Cos / Sin / Phase) evolution
     fig2, axes = plt.subplots(3, 1, figsize=(8.6, 8.6), sharex=True)
     fig2.suptitle(
         f"{header}\nCoherent Quadrature & Phase Decomposition", fontsize=12.5, y=0.98
@@ -181,7 +186,11 @@ def plot_pulsar_diagnostics(
         label=r"Recovered $\hat{h}_{0,\cos}$",
     )
     axes[0].axhline(
-        series.pulsar.h0, color=COLOR_INJECTED, linestyle="--", linewidth=1.8, label=r"Injected $h_0$"
+        series.pulsar.h0,
+        color=COLOR_INJECTED,
+        linestyle="--",
+        linewidth=1.8,
+        label=r"Injected $h_0$",
     )
     axes[0].set_ylabel(r"$\hat{h}_{0,\cos}$")
     axes[0].legend(loc="best")
@@ -197,7 +206,13 @@ def plot_pulsar_diagnostics(
         linewidth=1.6,
         label=r"Recovered $\hat{h}_{0,\sin}$",
     )
-    axes[1].axhline(0.0, color=COLOR_INJECTED, linestyle="--", linewidth=1.8, label="Injected Quadrature (0)")
+    axes[1].axhline(
+        0.0,
+        color=COLOR_INJECTED,
+        linestyle="--",
+        linewidth=1.8,
+        label="Injected Quadrature (0)",
+    )
     axes[1].set_ylabel(r"$\hat{h}_{0,\sin}$")
     axes[1].legend(loc="best")
     _style_grid(axes[1])
@@ -212,11 +227,18 @@ def plot_pulsar_diagnostics(
         linewidth=1.6,
         label=r"Recovered Phase $\Delta\phi$",
     )
-    axes[2].axhline(0.0, color=COLOR_INJECTED, linestyle="--", linewidth=1.8, label="Zero Phase Residual")
+    axes[2].axhline(
+        0.0,
+        color=COLOR_INJECTED,
+        linestyle="--",
+        linewidth=1.8,
+        label="Zero Phase Residual",
+    )
     axes[2].set_ylabel("Phase Residual [deg]")
     axes[2].set_xlabel("Observation Time [UTC]")
-    axes[2].xaxis.set_major_locator(mdates.AutoDateLocator())
-    axes[2].xaxis.set_major_formatter(mdates.ConciseDateFormatter(axes[2].xaxis.get_major_locator()))
+    loc2 = mdates.AutoDateLocator()
+    axes[2].xaxis.set_major_locator(loc2)
+    axes[2].xaxis.set_major_formatter(mdates.ConciseDateFormatter(loc2))
     axes[2].legend(loc="best")
     _style_grid(axes[2])
 
@@ -227,7 +249,7 @@ def plot_pulsar_diagnostics(
     plt.close(fig2)
     saved["quadrature"] = p_quad
 
-    # 3. Cumulative Strain Convergence
+    # 3. Cumulative Strain Amplitude Convergence
     fig3, ax3 = plt.subplots(figsize=(8.0, 4.8))
     ax3.errorbar(
         utc_times,
@@ -250,8 +272,9 @@ def plot_pulsar_diagnostics(
     ax3.set_title(f"{header}\nCumulative Strain Amplitude Convergence")
     ax3.set_ylabel(r"Strain Amplitude $h_0$")
     ax3.set_xlabel("Observation Time [UTC]")
-    ax3.xaxis.set_major_locator(mdates.AutoDateLocator())
-    ax3.xaxis.set_major_formatter(mdates.ConciseDateFormatter(ax3.xaxis.get_major_locator()))
+    loc3 = mdates.AutoDateLocator()
+    ax3.xaxis.set_major_locator(loc3)
+    ax3.xaxis.set_major_formatter(mdates.ConciseDateFormatter(loc3))
     ax3.legend(loc="upper right")
     _style_grid(ax3)
     fig3.tight_layout()
@@ -267,8 +290,8 @@ def plot_ensemble_summary_suite(
     summary: EnsembleCalibrationSummary, output_dir: str | Path
 ) -> dict[str, Path]:
     """
-    Render the 2x2 flagship ensemble calibration dashboard figure plus individual
-    high-resolution summary plots across all pulsars for a (detector, gating_mode).
+    Render the 2x2 flagship ensemble calibration dashboard figure across all pulsars
+    for a `(detector, gating_mode)` run.
     """
     import matplotlib
 
@@ -297,12 +320,21 @@ def plot_ensemble_summary_suite(
     mode = summary.gating_mode.value
     f_span = (float(np.min(freqs)) * 0.85, float(np.max(freqs)) * 1.18)
 
+    w_fd = summary.weighted_fractional_diff
+    s_fd = summary.sigma_weighted_fractional_diff
+    w_to = summary.weighted_time_offset_us
+    s_to = summary.sigma_weighted_time_offset_us
+    chi2_h0 = summary.reduced_chi2_amplitude
+
     fig, axes = plt.subplots(2, 2, figsize=(13.6, 9.8))
+    subtitle = (
+        rf"Weighted $\langle \delta h_0 / h_0 \rangle = {w_fd:+.4f} \pm {s_fd:.4f}$"
+        rf"   |   Weighted $\langle \Delta t \rangle = {w_to:+.2f} \pm {s_to:.2f}\ \mu\mathrm{{s}}$"
+        rf"   |   $\chi^2_\nu(h_0) = {chi2_h0:.2f}$"
+    )
     fig.suptitle(
         f"{summary.detector.full_name} [{mode}] — Coherent Templated CW Calibration Summary\n"
-        rf"Weighted $\langle \delta h_0 / h_0 \rangle = {summary.weighted_fractional_diff:+.4f} \pm {summary.sigma_weighted_fractional_diff:.4f}$"
-        rf"   |   Weighted $\langle \Delta t \rangle = {summary.weighted_time_offset_us:+.2f} \pm {summary.sigma_weighted_time_offset_us:.2f}\ \mu\mathrm{{s}}$"
-        rf"   |   $\chi^2_\nu(h_0) = {summary.reduced_chi2_amplitude:.2f}$",
+        f"{subtitle}",
         fontsize=13.5,
         y=0.98,
     )
@@ -335,7 +367,7 @@ def plot_ensemble_summary_suite(
         label=r"Injected $h_0$",
         zorder=4,
     )
-    for pid, fx, fy, (dx, dy, va) in zip(pids, freqs, rec_h0, offsets):
+    for pid, fx, fy, (dx, dy, va) in zip(pids, freqs, rec_h0, offsets, strict=True):
         ax_a.annotate(
             f"P{pid}",
             xy=(fx, fy),
@@ -370,9 +402,9 @@ def plot_ensemble_summary_suite(
         label=r"$(\hat{h}_0 - h_{0,\mathrm{inj}}) / h_{0,\mathrm{inj}}$",
         zorder=3,
     )
-    ax_b.axhline(0.0, color=COLOR_INJECTED, linestyle="--", linewidth=1.6, label="Zero Bias Reference")
-    w_fd = summary.weighted_fractional_diff
-    s_fd = summary.sigma_weighted_fractional_diff
+    ax_b.axhline(
+        0.0, color=COLOR_INJECTED, linestyle="--", linewidth=1.6, label="Zero Bias Reference"
+    )
     ax_b.axhline(
         w_fd,
         color=COLOR_WEIGHTED_MEAN,
@@ -381,10 +413,17 @@ def plot_ensemble_summary_suite(
         label=rf"Weighted Mean ({w_fd:+.4f} $\pm$ {s_fd:.4f})",
     )
     ax_b.axhspan(w_fd - s_fd, w_fd + s_fd, color=COLOR_WEIGHTED_MEAN, alpha=0.16)
-    for pid, fx, fy in zip(pids, freqs, frac_diff):
+    # Place callout labels outward away from zero to avoid colliding with adjacent bars
+    for pid, fx, fy in zip(pids, freqs, frac_diff, strict=True):
         dy, va = (9, "bottom") if fy >= 0.0 else (-11, "top")
         ax_b.annotate(
-            f"P{pid}", xy=(fx, fy), xytext=(0, dy), textcoords="offset points", ha="center", va=va, fontsize=8.5
+            f"P{pid}",
+            xy=(fx, fy),
+            xytext=(0, dy),
+            textcoords="offset points",
+            ha="center",
+            va=va,
+            fontsize=8.5,
         )
     ax_b.set_xscale("log")
     ax_b.set_xlim(*f_span)
@@ -411,10 +450,18 @@ def plot_ensemble_summary_suite(
         label=r"Recovered Phase $\Delta\phi$",
         zorder=3,
     )
-    ax_c.axhline(0.0, color=COLOR_INJECTED, linestyle="--", linewidth=1.6, label="Injected Phase (0 rad)")
-    for pid, fx, fy, (dx, dy, va) in zip(pids, freqs, phases, offsets):
+    ax_c.axhline(
+        0.0, color=COLOR_INJECTED, linestyle="--", linewidth=1.6, label="Injected Phase (0 rad)"
+    )
+    for pid, fx, fy, (dx, dy, va) in zip(pids, freqs, phases, offsets, strict=True):
         ax_c.annotate(
-            f"P{pid}", xy=(fx, fy), xytext=(dx, dy), textcoords="offset points", ha="center", va=va, fontsize=8.5
+            f"P{pid}",
+            xy=(fx, fy),
+            xytext=(dx, dy),
+            textcoords="offset points",
+            ha="center",
+            va=va,
+            fontsize=8.5,
         )
     ax_c.set_xscale("log")
     ax_c.set_xlim(*f_span)
@@ -441,9 +488,9 @@ def plot_ensemble_summary_suite(
         label=r"Timing Offset $\Delta t = \Delta\phi / (2\pi f_0)$",
         zorder=3,
     )
-    ax_d.axhline(0.0, color=COLOR_INJECTED, linestyle="--", linewidth=1.6, label=r"Zero Timing Offset")
-    w_to = summary.weighted_time_offset_us
-    s_to = summary.sigma_weighted_time_offset_us
+    ax_d.axhline(
+        0.0, color=COLOR_INJECTED, linestyle="--", linewidth=1.6, label="Zero Timing Offset"
+    )
     ax_d.axhline(
         w_to,
         color=COLOR_WEIGHTED_MEAN,
@@ -452,9 +499,15 @@ def plot_ensemble_summary_suite(
         label=rf"Weighted Mean ({w_to:+.1f} $\pm$ {s_to:.1f} $\mu$s)",
     )
     ax_d.axhspan(w_to - s_to, w_to + s_to, color=COLOR_WEIGHTED_MEAN, alpha=0.16)
-    for pid, fx, fy, (dx, dy, va) in zip(pids, freqs, toff, offsets):
+    for pid, fx, fy, (dx, dy, va) in zip(pids, freqs, toff, offsets, strict=True):
         ax_d.annotate(
-            f"P{pid}", xy=(fx, fy), xytext=(dx, dy), textcoords="offset points", ha="center", va=va, fontsize=8.5
+            f"P{pid}",
+            xy=(fx, fy),
+            xytext=(dx, dy),
+            textcoords="offset points",
+            ha="center",
+            va=va,
+            fontsize=8.5,
         )
     ax_d.set_xscale("log")
     ax_d.set_xlim(*f_span)
@@ -481,8 +534,8 @@ def plot_gated_vs_ungated_comparison(
 ) -> Path:
     """
     Render a 2-panel Gated vs. Ungated glitch-mitigation comparison plot showing:
-      - Top: Log-log Recovered h0 (Ungated vs. Gated + Injected h0) with log-safe error bars
-      - Bottom: Matched-Filter SNR Gain (SNR_Gated / SNR_Ungated) across frequency
+      - Top: Log-log Recovered `h0` (Ungated vs. Gated + Injected `h0`) with log-safe bars
+      - Bottom: Matched-Filter SNR Gain (`SNR_Gated / SNR_Ungated`) across frequency
     """
     import matplotlib
 
@@ -495,7 +548,9 @@ def plot_gated_vs_ungated_comparison(
 
     u_map = {r.pulsar.pulsar_id: r for r in ungated.results}
     g_map = {r.pulsar.pulsar_id: r for r in gated.results}
-    common_ids = sorted(set(u_map.keys()) & set(g_map.keys()), key=lambda i: u_map[i].pulsar.f0_hz)
+    common_ids = sorted(
+        set(u_map.keys()) & set(g_map.keys()), key=lambda i: u_map[i].pulsar.f0_hz
+    )
 
     freqs = np.array([u_map[i].pulsar.f0_hz for i in common_ids], dtype=np.float64)
     inj_h0 = np.array([u_map[i].pulsar.h0 for i in common_ids], dtype=np.float64)
@@ -504,7 +559,10 @@ def plot_gated_vs_ungated_comparison(
     u_sig = np.array([u_map[i].final_sigma_h0 for i in common_ids], dtype=np.float64)
     g_h0 = np.array([g_map[i].final_h0 for i in common_ids], dtype=np.float64)
     g_sig = np.array([g_map[i].final_sigma_h0 for i in common_ids], dtype=np.float64)
-    snr_gain = np.array([g_map[i].final_snr / max(u_map[i].final_snr, 1e-12) for i in common_ids])
+    snr_gain = np.array(
+        [g_map[i].final_snr / max(u_map[i].final_snr, 1e-12) for i in common_ids],
+        dtype=np.float64,
+    )
 
     fig, (ax_top, ax_bot) = plt.subplots(
         2, 1, figsize=(9.6, 8.2), sharex=True, gridspec_kw={"height_ratios": [1.65, 1.0]}
@@ -516,7 +574,7 @@ def plot_gated_vs_ungated_comparison(
         y=0.98,
     )
 
-    # Slight multiplicative horizontal dodge on log-x so paired error bars never occlude
+    # Apply slight multiplicative horizontal dodge on log-x so paired error bars remain distinct
     ax_top.errorbar(
         freqs * 0.982,
         u_h0,
@@ -557,7 +615,7 @@ def plot_gated_vs_ungated_comparison(
         label=r"Injected $h_0$",
         zorder=4,
     )
-    for pid, fx, fy in zip(common_ids, freqs, inj_h0):
+    for pid, fx, fy in zip(common_ids, freqs, inj_h0, strict=True):
         ax_top.annotate(
             f"P{pid}",
             xy=(fx, fy),
@@ -575,6 +633,10 @@ def plot_gated_vs_ungated_comparison(
     ax_top.legend(loc="upper left", ncol=3)
     _style_grid(ax_top)
 
+    gain_lbl = (
+        r"Matched-Filter SNR Gain "
+        r"($\mathrm{SNR}_{\mathrm{Gated}} / \mathrm{SNR}_{\mathrm{Ungated}}$)"
+    )
     ax_bot.plot(
         freqs,
         snr_gain,
@@ -582,7 +644,7 @@ def plot_gated_vs_ungated_comparison(
         color=COLOR_GATED,
         linewidth=1.8,
         markersize=6.5,
-        label=r"Matched-Filter SNR Gain ($\mathrm{SNR}_{\mathrm{Gated}} / \mathrm{SNR}_{\mathrm{Ungated}}$)",
+        label=gain_lbl,
     )
     ax_bot.axhline(1.0, color="#627D98", linestyle="--", linewidth=1.3, label="Parity (1.0x)")
     mean_gain = float(np.mean(snr_gain))

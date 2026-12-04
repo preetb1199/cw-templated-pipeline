@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import html
 import json
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Mapping, Sequence
 
 from cw_templated.models import EnsembleCalibrationSummary
 
@@ -19,8 +19,11 @@ def export_calibration_tsv(summary: EnsembleCalibrationSummary, path: str | Path
     """Write tab-separated per-pulsar calibration recovery metrics."""
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
+    header_comment = (
+        "# Expected phase residual is 0 rad; timing offset is dphi / (2 * pi * f0) in us."
+    )
     lines = [
-        "# Note: Expected phase residual is 0 rad; timing offset is dphi / (2 * pi * f0) in microseconds.",
+        header_comment,
         "\t".join(
             [
                 "PulsarID",
@@ -122,13 +125,14 @@ def build_html_dashboard(
     comparison_plots: Mapping[str, Path] | None = None,
 ) -> Path:
     """
-    Generate a clean, responsive HTML5 master calibration dashboard (`index.html`)
-    linking ensemble overview plots, Gated vs. Ungated comparisons, and tabular results.
+    Generate a responsive HTML5 master calibration dashboard (`index.html`) linking
+    ensemble overview plots, Gated vs. Ungated comparisons, and tabular results.
     """
     root = Path(output_root)
     root.mkdir(parents=True, exist_ok=True)
     index_path = root / "index.html"
 
+    # Render one self-contained KPI + figure + pulsar table card per (detector, gating_mode)
     cards_html: list[str] = []
     for s in summaries:
         key = (s.detector.value, s.gating_mode.value)
@@ -137,20 +141,21 @@ def build_html_dashboard(
 
         img_block = ""
         if overview_plots and key in overview_plots:
-            rel_img = overview_plots[key].relative_to(root).as_posix()
+            rel_img = html.escape(overview_plots[key].relative_to(root).as_posix())
             img_block = (
                 f'<div class="figure-wrap">'
-                f'<img src="{html.escape(rel_img)}" alt="{det_esc} {mode_esc} Overview">'
+                f'<img src="{rel_img}" alt="{det_esc} {mode_esc} Overview">'
                 f"</div>"
             )
 
         rows_html: list[str] = []
         for r in s.results:
             kind_badge = "Binary" if r.pulsar.is_binary else "Isolated"
+            cls_badge = kind_badge.lower()
             rows_html.append(
                 f"<tr>"
                 f"<td>P{r.pulsar.pulsar_id:02d}</td>"
-                f"<td><span class='badge badge-{kind_badge.lower()}'>{kind_badge}</span></td>"
+                f"<td><span class='badge badge-{cls_badge}'>{kind_badge}</span></td>"
                 f"<td>{r.pulsar.f0_hz:.2f}</td>"
                 f"<td>{r.pulsar.h0:.2e}</td>"
                 f"<td>{r.final_h0:.2e} &plusmn; {r.final_sigma_h0:.2e}</td>"
@@ -161,6 +166,13 @@ def build_html_dashboard(
                 f"</tr>"
             )
 
+        fd_str = (
+            f"{s.weighted_fractional_diff:+.4f} &plusmn; "
+            f"{s.sigma_weighted_fractional_diff:.4f}"
+        )
+        to_str = f"{s.weighted_time_offset_us:+.2f} &plusmn; {s.sigma_weighted_time_offset_us:.2f}"
+        chi_str = f"{s.reduced_chi2_amplitude:.2f}"
+
         cards_html.append(
             f"""
             <section class="card">
@@ -168,13 +180,13 @@ def build_html_dashboard(
                 <h2>{det_esc} &mdash; {mode_esc}</h2>
                 <div class="kpi-row">
                   <span class="kpi">Weighted &delta;h<sub>0</sub>/h<sub>0</sub>:
-                    <strong>{s.weighted_fractional_diff:+.4f} &plusmn; {s.sigma_weighted_fractional_diff:.4f}</strong>
+                    <strong>{fd_str}</strong>
                   </span>
                   <span class="kpi">Weighted &Delta;t:
-                    <strong>{s.weighted_time_offset_us:+.2f} &plusmn; {s.sigma_weighted_time_offset_us:.2f} &mu;s</strong>
+                    <strong>{to_str} &mu;s</strong>
                   </span>
                   <span class="kpi">&chi;&sup2;<sub>&nu;</sub>(h<sub>0</sub>):
-                    <strong>{s.reduced_chi2_amplitude:.2f}</strong>
+                    <strong>{chi_str}</strong>
                   </span>
                 </div>
               </div>
@@ -183,9 +195,10 @@ def build_html_dashboard(
                 <table>
                   <thead>
                     <tr>
-                      <th>ID</th><th>Type</th><th>Freq [Hz]</th><th>Injected h<sub>0</sub></th>
-                      <th>Recovered h<sub>0</sub></th><th>Frac. Diff</th>
-                      <th>Phase [rad]</th><th>&Delta;t [&mu;s]</th><th>SNR (Rec / Exp)</th>
+                      <th>ID</th><th>Type</th><th>Freq [Hz]</th>
+                      <th>Injected h<sub>0</sub></th><th>Recovered h<sub>0</sub></th>
+                      <th>Frac. Diff</th><th>Phase [rad]</th>
+                      <th>&Delta;t [&mu;s]</th><th>SNR (Rec / Exp)</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -201,12 +214,21 @@ def build_html_dashboard(
     if comparison_plots:
         comp_imgs: list[str] = []
         for det_key, c_path in sorted(comparison_plots.items()):
-            rel_c = c_path.relative_to(root).as_posix()
+            rel_c = html.escape(c_path.relative_to(root).as_posix())
+            det_k = html.escape(det_key)
             comp_imgs.append(
-                f'<div class="figure-wrap"><h3>{html.escape(det_key)}: Gated vs. Ungated Recovery</h3>'
-                f'<img src="{html.escape(rel_c)}" alt="{html.escape(det_key)} Gated vs Ungated"></div>'
+                f'<div class="figure-wrap">'
+                f"<h3>{det_k}: Gated vs. Ungated Recovery</h3>"
+                f'<img src="{rel_c}" alt="{det_k} Gated vs Ungated">'
+                f"</div>"
             )
-        comp_html = f'<section class="card"><h2>Glitch Mitigation: Gated vs. Ungated Comparison</h2>{"".join(comp_imgs)}</section>'
+        joined_comp = "".join(comp_imgs)
+        comp_html = (
+            '<section class="card">'
+            "<h2>Glitch Mitigation: Gated vs. Ungated Comparison</h2>"
+            f"{joined_comp}"
+            "</section>"
+        )
 
     doc = f"""<!DOCTYPE html>
 <html lang="en">
@@ -216,12 +238,12 @@ def build_html_dashboard(
   <title>O4 Continuous-Wave Templated Verification Portal</title>
   <style>
     :root {{
-      --bg: #f4f7fb; --surface: #ffffff; --ink: #102a43; --muted: #486581;
-      --accent: #0f3d75; --border: #d9e2ec;
+      --bg: #f4f7fb; --surface: #ffffff; --ink: #102a43;
+      --muted: #486581; --accent: #0f3d75; --border: #d9e2ec;
     }}
     body {{
-      margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: var(--bg); color: var(--ink); line-height: 1.5;
+      margin: 0; background: var(--bg); color: var(--ink); line-height: 1.5;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     }}
     header {{
       background: linear-gradient(135deg, #0b2545 0%, #134074 100%);
@@ -235,19 +257,35 @@ def build_html_dashboard(
       border-radius: 10px; padding: 1.5rem; margin-bottom: 1.8rem;
       box-shadow: 0 2px 8px rgba(16, 42, 67, 0.05);
     }}
-    .card-header {{ display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 1rem; margin-bottom: 1rem; }}
+    .card-header {{
+      display: flex; flex-wrap: wrap; justify-content: space-between;
+      align-items: center; gap: 1rem; margin-bottom: 1rem;
+    }}
     .card-header h2 {{ margin: 0; font-size: 1.3rem; color: var(--accent); }}
     .kpi-row {{ display: flex; flex-wrap: wrap; gap: 0.75rem; }}
-    .kpi {{ background: #f0f4f8; padding: 0.35rem 0.75rem; border-radius: 6px; font-size: 0.88rem; color: var(--muted); }}
+    .kpi {{
+      background: #f0f4f8; padding: 0.35rem 0.75rem;
+      border-radius: 6px; font-size: 0.88rem; color: var(--muted);
+    }}
     .kpi strong {{ color: var(--ink); }}
     .figure-wrap {{ text-align: center; margin: 1rem 0 1.25rem 0; }}
-    .figure-wrap img {{ max-width: 100%; height: auto; border: 1px solid var(--border); border-radius: 6px; }}
+    .figure-wrap img {{
+      max-width: 100%; height: auto;
+      border: 1px solid var(--border); border-radius: 6px;
+    }}
     .table-scroll {{ overflow-x: auto; }}
     table {{ width: 100%; border-collapse: collapse; font-size: 0.86rem; }}
-    th, td {{ padding: 0.55rem 0.7rem; border-bottom: 1px solid var(--border); text-align: right; white-space: nowrap; }}
-    th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) {{ text-align: left; }}
+    th, td {{
+      padding: 0.55rem 0.7rem; border-bottom: 1px solid var(--border);
+      text-align: right; white-space: nowrap;
+    }}
+    th:first-child, td:first-child,
+    th:nth-child(2), td:nth-child(2) {{ text-align: left; }}
     th {{ background: #f8fafc; color: var(--muted); font-weight: 600; }}
-    .badge {{ padding: 0.15rem 0.5rem; border-radius: 999px; font-size: 0.75rem; font-weight: 600; }}
+    .badge {{
+      padding: 0.15rem 0.5rem; border-radius: 999px;
+      font-size: 0.75rem; font-weight: 600;
+    }}
     .badge-isolated {{ background: #e3f2fd; color: #0d47a1; }}
     .badge-binary {{ background: #fce4ec; color: #880e4f; }}
   </style>
@@ -255,7 +293,7 @@ def build_html_dashboard(
 <body>
   <header>
     <h1>O4 Continuous-Wave Templated Matched-Filter Verification Portal</h1>
-    <p>Coherent Frequency-Domain Strain Amplitude, Phase Residual &amp; Sub-Microsecond Timing Calibration</p>
+    <p>Coherent Frequency-Domain Strain Amplitude, Phase Residual &amp; Timing Calibration</p>
   </header>
   <main>
     {comp_html}

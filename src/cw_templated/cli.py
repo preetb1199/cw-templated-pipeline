@@ -5,8 +5,8 @@ from __future__ import annotations
 import argparse
 import sys
 import time
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Sequence
 
 import numpy as np
 
@@ -23,6 +23,7 @@ from cw_templated.templates import AnalyticCWSimulatorBackend, generate_syntheti
 
 
 def _print_summary_banner(summary: EnsembleCalibrationSummary) -> None:
+    """Format and print an ASCII calibration table to stdout for one ensemble run."""
     det = summary.detector.value
     mode = summary.gating_mode.value
     print(f"\n{'=' * 94}")
@@ -72,22 +73,24 @@ def run_synthetic_demo(
     t0 = time.perf_counter()
     output_dir.mkdir(parents=True, exist_ok=True)
     catalog = generate_synthetic_o4_catalog(seed=seed)
-    simulator = AnalyticCWSimulatorBackend(subsegments_per_sft=10)
+    simulator = AnalyticCWSimulatorBackend(oversample_factor=4)
     sft_cfg = SFTConfig(tsft_seconds=1800, narrowband_hz=2.0)
 
-    # Span ~180 days of sampled 1800 s SFT epochs so seasonal Doppler & spin-down evolve realistically
+    # Span ~180 days of sampled 1800s SFTs so Earth orbital Doppler & spin-down evolve
     start_gps = 1_368_979_218
     step_sec = max(1800, int((180 * 86400) // max(1, n_epochs)))
     step_sec = (step_sec // 1800) * 1800
     gps_epochs = [start_gps + i * step_sec for i in range(n_epochs)]
 
-    # Build realistic science segments covering 95% of epochs
+    # Simulate realistic ~95% active injection duty cycle via SegmentIndex
     rng = np.random.default_rng(seed)
     active_mask = rng.random(n_epochs) < 0.95
     active_mask[0] = True
     active_mask[-1] = True
     intervals = [
-        (float(g - 60), float(g + 1860)) for g, keep in zip(gps_epochs, active_mask) if keep
+        (float(g - 60), float(g + 1860))
+        for g, keep in zip(gps_epochs, active_mask, strict=True)
+        if keep
     ]
     segments = SegmentIndex.from_intervals(intervals)
 
@@ -151,7 +154,7 @@ def run_synthetic_demo(
                 )
                 comparison_plots[det.value] = comp_path
 
-            # Render individual time-series diagnostics for a featured isolated & binary pulsar
+            # Render individual time-series diagnostics for one isolated & one binary pulsar
             featured = by_det_mode[(Detector.H1, GatingMode.GATED)]
             for r in featured.results:
                 if r.pulsar.pulsar_id in (4, 10):
@@ -176,6 +179,7 @@ def run_synthetic_demo(
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """Construct the top-level `cw-templated` CLI argument parser."""
     parser = argparse.ArgumentParser(
         prog="cw-templated",
         description=(
@@ -224,6 +228,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entrypoint returning POSIX exit code `0` on success."""
     parser = build_parser()
     args = parser.parse_args(argv)
 

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import unittest
 
 import numpy as np
@@ -22,7 +21,10 @@ from cw_templated.templates import AnalyticCWSimulatorBackend, generate_syntheti
 
 
 class TestSpectralSupport(unittest.TestCase):
+    """Verify greedy 99%-power spectral support windowing and boundary safety."""
+
     def test_captures_ninety_nine_percent_power(self) -> None:
+        """Window around a 5-bin template peak must capture >=99% of spectral energy."""
         power = np.zeros(200, dtype=np.float64)
         power[98:103] = np.array([2.0, 15.0, 66.0, 15.0, 2.0])
         lo, hi = find_spectral_support(power, threshold=0.99)
@@ -31,6 +33,7 @@ class TestSpectralSupport(unittest.TestCase):
         self.assertEqual((lo, hi), (98, 102))
 
     def test_boundary_peaks_do_not_wrap_negative_indices(self) -> None:
+        """Peaks at bin 0 or bin N-1 must clamp cleanly without negative slice wrapping."""
         left_edge = np.array([95.0, 4.5, 0.5, 0.0, 0.0], dtype=np.float64)
         self.assertEqual(find_spectral_support(left_edge, threshold=0.99), (0, 1))
 
@@ -39,8 +42,10 @@ class TestSpectralSupport(unittest.TestCase):
 
 
 class TestTemplatedMatchedFilter(unittest.TestCase):
+    """Verify unbiased amplitude, four-quadrant phase, binary Doppler, and gating SNR."""
+
     def setUp(self) -> None:
-        self.sim = AnalyticCWSimulatorBackend(subsegments_per_sft=8)
+        self.sim = AnalyticCWSimulatorBackend(oversample_factor=4)
         self.sft_cfg = SFTConfig(tsft_seconds=1800, narrowband_hz=2.0)
         self.engine = TemplatedMatchedFilter(self.sft_cfg)
         self.isolated_pulsar = PulsarInjection.from_h0_cosi(
@@ -57,6 +62,7 @@ class TestTemplatedMatchedFilter(unittest.TestCase):
         )
 
     def test_exact_amplitude_and_four_quadrant_phase_recovery(self) -> None:
+        """Recover exact scale*h0 and phase across all quadrants including dphi == 0."""
         epochs = [1_368_979_218 + k * 7200 for k in range(16)]
         rng = np.random.default_rng(1234)
         scale_true = 1.17
@@ -75,10 +81,8 @@ class TestTemplatedMatchedFilter(unittest.TestCase):
                     amplitude_scale=scale_true,
                     phase_offset_rad=true_phase,
                 )
-                # Ultra-low thermal noise floor to verify exact estimator algebra & singularity safety
-                tiny_noise = (
-                    rng.normal(0.0, 1e-29, size=tmpl.n_bins)
-                    + 1j * rng.normal(0.0, 1e-29, size=tmpl.n_bins)
+                tiny_noise = rng.normal(0.0, 1e-29, size=tmpl.n_bins) + 1j * rng.normal(
+                    0.0, 1e-29, size=tmpl.n_bins
                 )
                 real_sfts[g] = SFTBandSlice(
                     gps_epoch=g,
@@ -96,6 +100,7 @@ class TestTemplatedMatchedFilter(unittest.TestCase):
             self.assertTrue(np.all(np.isfinite(res.sigma_phase_rad_cum)))
 
     def test_binary_pulsar_coherent_template_recovery(self) -> None:
+        """Keplerian binary templates must coherently recover h0 and +18 us timing offset."""
         binary_pulsar = PulsarInjection.from_h0_cosi(
             pulsar_id=10,
             f0_hz=284.75,
@@ -126,14 +131,18 @@ class TestTemplatedMatchedFilter(unittest.TestCase):
         )
         real_sfts, tmpl_sfts = ds[binary_pulsar.pulsar_id]
         res = self.engine.analyze(
-            real_sfts, tmpl_sfts, binary_pulsar, detector=Detector.L1, gating_mode=GatingMode.GATED
+            real_sfts,
+            tmpl_sfts,
+            binary_pulsar,
+            detector=Detector.L1,
+            gating_mode=GatingMode.GATED,
         )
-        # Recovered h0 and injected +18 us timing offset must agree within 3 sigma
         self.assertLess(abs(res.final_h0 - binary_pulsar.h0), 3.5 * res.final_sigma_h0)
         self.assertLess(abs(res.time_offset_us - 18.0), 3.5 * res.sigma_time_offset_us)
         self.assertGreater(res.final_snr, 8.0)
 
     def test_gating_improves_snr_under_transient_glitches(self) -> None:
+        """Gated mode must yield higher SNR and tighter uncertainty when glitches occur."""
         catalog = generate_synthetic_o4_catalog(seed=77)[:4]
         epochs = [1_368_979_218 + k * 5400 for k in range(60)]
         ds_ungated = self.sim.simulate_observation_dataset(
@@ -159,13 +168,14 @@ class TestTemplatedMatchedFilter(unittest.TestCase):
         sum_u = EnsembleCalibrationSummary.from_results(Detector.H1, GatingMode.UNGATED, res_u)
         sum_g = EnsembleCalibrationSummary.from_results(Detector.H1, GatingMode.GATED, res_g)
 
-        for ru, rg in zip(sum_u.results, sum_g.results):
+        for ru, rg in zip(sum_u.results, sum_g.results, strict=True):
             self.assertGreater(rg.final_snr, ru.final_snr)
         self.assertLess(sum_g.sigma_weighted_fractional_diff, sum_u.sigma_weighted_fractional_diff)
 
     def test_logsafe_asymmetric_errorbars_remain_positive(self) -> None:
+        """Log-axis lower error bars must clip cleanly so y - yerr_low > 0 everywhere."""
         y = np.array([1.0e-25, 5.0e-25], dtype=np.float64)
-        sigma = np.array([3.0e-25, 2.0e-25], dtype=np.float64)  # First point has sigma > y
+        sigma = np.array([3.0e-25, 2.0e-25], dtype=np.float64)
         asym = logsafe_asymmetric_yerr(y, sigma)
         self.assertEqual(asym.shape, (2, 2))
         self.assertTrue(np.all((y - asym[0]) > 0.0))

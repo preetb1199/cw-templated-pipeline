@@ -23,13 +23,16 @@ from cw_templated.templates import AnalyticCWSimulatorBackend, generate_syntheti
 
 
 class TestSegmentIndex(unittest.TestCase):
+    """Verify O(N log M) interval coalescing and binary-search containment queries."""
+
     def test_matches_bruteforce_reference_and_coalesces_overlaps(self) -> None:
+        """Vectorized searchsorted containment must match O(N * M) brute-force scan."""
         raw_intervals = np.array(
             [
-                [0.0, 0.0],  # Degenerate placeholder row must be ignored
+                [0.0, 0.0],
                 [10_000.0, 15_000.0],
-                [14_000.0, 20_000.0],  # Overlaps previous -> coalesces to [10000, 20000]
-                [25_000.0, 26_500.0],  # Shorter than Tsft=1800 -> cannot contain an 1800s SFT
+                [14_000.0, 20_000.0],
+                [25_000.0, 26_500.0],
                 [30_000.0, 38_000.0],
             ],
             dtype=np.float64,
@@ -51,10 +54,13 @@ class TestSegmentIndex(unittest.TestCase):
 
 
 class TestArchiveAuditAndBackfill(unittest.TestCase):
+    """Verify atomic .npz shard persistence, corruption detection, and idempotent backfill."""
+
     def test_audit_and_idempotent_backfill_state_machine(self) -> None:
+        """Archive audit must transition MISSING -> PARTIAL -> COMPLETE -> CORRUPT cleanly."""
         pulsars = generate_synthetic_o4_catalog(seed=11)[:2]
         pids = [p.pulsar_id for p in pulsars]
-        sim = AnalyticCWSimulatorBackend(subsegments_per_sft=4)
+        sim = AnalyticCWSimulatorBackend(oversample_factor=2)
         date = datetime.date(2024, 6, 15)
         epochs_all = [1_402_444_800, 1_402_446_600, 1_402_448_400]
 
@@ -78,7 +84,7 @@ class TestArchiveAuditAndBackfill(unittest.TestCase):
             added_1 = backfill_day_templates(
                 root, Detector.H1, GatingMode.UNGATED, date, partial_input, pulsars, sim
             )
-            self.assertEqual(added_1, 8)  # 2 pulsars * 2 epochs * (real + template)
+            self.assertEqual(added_1, 8)
 
             rec1 = audit_archive_day(
                 root, Detector.H1, GatingMode.UNGATED, date, epochs_all, pids
@@ -96,7 +102,7 @@ class TestArchiveAuditAndBackfill(unittest.TestCase):
             added_2 = backfill_day_templates(
                 root, Detector.H1, GatingMode.UNGATED, date, full_input, pulsars, sim
             )
-            self.assertEqual(added_2, 4)  # Only 1 new epoch * 2 pulsars * 2 categories
+            self.assertEqual(added_2, 4)
 
             rec2 = audit_archive_day(
                 root, Detector.H1, GatingMode.UNGATED, date, epochs_all, pids
@@ -122,7 +128,10 @@ class TestArchiveAuditAndBackfill(unittest.TestCase):
 
 
 class TestCLIAndSanitization(unittest.TestCase):
+    """Verify CLI subcommands and enforce zero cluster paths or dataset files in repo."""
+
     def test_cli_validate_config_and_headless_demo(self) -> None:
+        """Both `validate-config` and `demo --no-plots` must return exit code 0."""
         repo_root = Path(__file__).resolve().parent.parent
         cfg_file = repo_root / "configs" / "example_pipeline.toml"
         cfg = PipelineConfig.from_toml(cfg_file)
@@ -147,6 +156,7 @@ class TestCLIAndSanitization(unittest.TestCase):
             self.assertTrue((Path(tmp) / "calibration_summary.json").is_file())
 
     def test_repository_contains_no_cluster_paths_or_raw_datasets(self) -> None:
+        """Scan all source, config, and doc files to guarantee 100% sanitization."""
         repo_root = Path(__file__).resolve().parent.parent
         forbidden_substrings = (
             "/home/preet",

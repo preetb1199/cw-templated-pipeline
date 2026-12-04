@@ -1,16 +1,20 @@
 """
 Resumable Parallel SFT Archive Auditor, Narrowband Backfill, and Analysis Orchestrator.
+
+Implements crash-safe, pickle-free `.npz` shard persistence (`os.replace`), exact
+GPS-timestamp set-difference auditing, idempotent daily template backfill, and
+multi-process matched-filter execution across detectors and gating modes.
 """
 
 from __future__ import annotations
 
 import datetime
 import os
+from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Iterable, Mapping, Sequence
 
 import numpy as np
 from numpy.typing import NDArray
@@ -41,7 +45,7 @@ class DayAuditStatus(str, Enum):
 
 @dataclass(frozen=True, slots=True)
 class DayAuditRecord:
-    """Per-(detector, gating_mode, date) timestamp-level audit result."""
+    """Per-`(detector, gating_mode, date)` timestamp-level audit result."""
 
     detector: Detector
     gating_mode: GatingMode
@@ -57,7 +61,7 @@ class DayAuditRecord:
 def iter_calendar_dates(
     start_date: datetime.date, end_date: datetime.date
 ) -> Iterable[datetime.date]:
-    """Yield every calendar date in the inclusive interval [start_date, end_date]."""
+    """Yield every calendar date in the inclusive interval `[start_date, end_date]`."""
     cur = start_date
     step = datetime.timedelta(days=1)
     while cur <= end_date:
@@ -70,15 +74,20 @@ def atomic_save_epoch_shard(
 ) -> None:
     """
     Crash-safe atomic write of a daily GPS-keyed narrowband SFT shard using
-    compressed `.npz` storage (zero Python pickle execution required on load).
+    compressed `.npz` storage (zero Python `pickle` execution required on load).
     """
     path = Path(target_path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    # Write to a PID-scoped temporary file in the target directory, then atomically rename
     tmp_path = path.with_name(f"{path.stem}.tmp.{os.getpid()}.npz")
 
     arrays_to_save: dict[str, NDArray[np.float64]] = {}
     for gps, val in sorted(epoch_map.items()):
-        arr = val.to_four_column_array() if isinstance(val, SFTBandSlice) else np.asarray(val, dtype=np.float64)
+        arr = (
+            val.to_four_column_array()
+            if isinstance(val, SFTBandSlice)
+            else np.asarray(val, dtype=np.float64)
+        )
         arrays_to_save[f"gps_{int(gps)}"] = arr
 
     np.savez_compressed(tmp_path, **arrays_to_save)
@@ -89,7 +98,7 @@ def safe_load_epoch_shard(
     shard_path: str | Path, tsft_sec: float = 1800.0
 ) -> tuple[dict[int, SFTBandSlice] | None, str]:
     """
-    Safely load a `.npz` daily SFT shard without `allow_pickle=True`.
+    Safely load a `.npz` daily SFT shard with `allow_pickle=False`.
     Returns `(dict_or_None, status)` where `status` is `'ok'`, `'missing'`, or `'corrupt'`.
     """
     path = Path(shard_path)
@@ -119,7 +128,8 @@ def slice_narrowband_spectrum(
     tsft_sec: float = 1800.0,
     narrowband_hz: float = 2.0,
 ) -> SFTBandSlice:
-    """Extract a narrowband SFTBandSlice centered on the pulsar's instantaneous spin-down track."""
+    """Extract a narrowband `SFTBandSlice` centered on the pulsar's instantaneous frequency."""
+    # Guard against 1-bin floating-point np.arange overshoot relative to SFT array length
     if frequencies_hz.size > fourier_data.size:
         frequencies_hz = frequencies_hz[: fourier_data.size]
     f_center = pulsar.instantaneous_frequency(float(gps_epoch))
@@ -150,7 +160,7 @@ def shard_path_for(
     pulsar_id: int,
     date: datetime.date,
 ) -> Path:
-    """Canonical archive shard path: `<root>/<real|template>/<det>_<mode>/pulsar_<id>/<YYYY-MM-DD>.npz`."""
+    """Build canonical shard path `<root>/<category>/<det>_<mode>/pulsar_<id>/<YYYY-MM-DD>.npz`."""
     return (
         archive_root
         / category
@@ -170,7 +180,7 @@ def audit_archive_day(
     *,
     tsft_sec: float = 1800.0,
 ) -> DayAuditRecord:
-    """Verify exact GPS-epoch completeness across all pulsars for a single calendar date."""
+    """Verify exact GPS-epoch set completeness across all pulsars for a single calendar date."""
     if not upstream_gps_epochs:
         return DayAuditRecord(
             detector=detector,
@@ -184,7 +194,7 @@ def audit_archive_day(
             incomplete_pulsars=(),
         )
 
-    up_set = set(int(g) for g in upstream_gps_epochs)
+    up_set = {int(g) for g in upstream_gps_epochs}
     up_n = len(up_set)
 
     missing_real = 0
@@ -193,6 +203,7 @@ def audit_archive_day(
     missing_shards = 0
     incomplete: list[int] = []
 
+    # Inspect both real-strain and template shards for every pulsar on this date
     for pid in pulsar_ids:
         r_file = shard_path_for(archive_root, "real", detector, gating_mode, pid, date)
         t_file = shard_path_for(archive_root, "template", detector, gating_mode, pid, date)
@@ -218,6 +229,7 @@ def audit_archive_day(
             missing_tmpl += t_miss
             incomplete.append(pid)
 
+    # Classify day status for resumable backfill scheduling
     if corrupt_shards > 0:
         status = DayAuditStatus.CORRUPT
     elif not incomplete:
@@ -274,6 +286,7 @@ def backfill_day_templates(
         r_dirty = False
         t_dirty = False
 
+        # Compute only the set-difference GPS epochs absent from existing shards
         for gps, real_slice in sorted(day_real_input.items()):
             if gps not in r_dict:
                 r_dict[gps] = real_slice
@@ -309,8 +322,9 @@ def _analyze_pulsar_worker(
         dict[int, SFTBandSlice],
         SegmentIndex | None,
         SFTConfig,
-    ]
+    ],
 ) -> PulsarRecoverySeries:
+    """Top-level picklable worker entrypoint for `ProcessPoolExecutor` pulsar tasks."""
     pulsar, detector, gating_mode, real_sfts, tmpl_sfts, segments, sft_cfg = args
     if segments is not None:
         real_sfts = segments.filter_epoch_dict(real_sfts, tsft_sec=sft_cfg.tsft_seconds)
@@ -372,7 +386,7 @@ def load_and_analyze_archive(
     detector: Detector,
     gating_mode: GatingMode,
 ) -> EnsembleCalibrationSummary:
-    """Load daily `.npz` archive shards across `[start_date, end_date]` and run ensemble analysis."""
+    """Load daily `.npz` shards across `[start_date, end_date]` and run ensemble analysis."""
     seg_dir = config.paths.segments_root / detector.value
     segments = (
         SegmentIndex.from_directory(
@@ -391,7 +405,12 @@ def load_and_analyze_archive(
                 config.paths.archive_root, "real", detector, gating_mode, pulsar.pulsar_id, d
             )
             t_file = shard_path_for(
-                config.paths.archive_root, "template", detector, gating_mode, pulsar.pulsar_id, d
+                config.paths.archive_root,
+                "template",
+                detector,
+                gating_mode,
+                pulsar.pulsar_id,
+                d,
             )
             r_day, r_st = safe_load_epoch_shard(r_file, tsft_sec=config.sft.tsft_seconds)
             t_day, t_st = safe_load_epoch_shard(t_file, tsft_sec=config.sft.tsft_seconds)

@@ -14,13 +14,16 @@ import sys
 import tempfile
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
-
-from cw_templated.cli import run_synthetic_demo
-
 
 def main() -> None:
+    """Run the synthetic O4 showcase and copy the 4 flagship figures into `docs/assets/`."""
     repo_root = Path(__file__).resolve().parent.parent
+    src_dir = str(repo_root / "src")
+    if src_dir not in sys.path:
+        sys.path.insert(0, src_dir)
+
+    from cw_templated.cli import run_synthetic_demo
+
     assets_dir = repo_root / "docs" / "assets"
     assets_dir.mkdir(parents=True, exist_ok=True)
 

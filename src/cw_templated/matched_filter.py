@@ -3,36 +3,34 @@ Coherent Frequency-Domain Templated Matched-Filter Engine for Continuous-Wave Si
 
 Mathematical Overview
 ---------------------
-For each Short Fourier Transform (SFT) epoch $n$ of duration $T_\\text{SFT}$, let
-$\\tilde{x}_n(b) \\in \\mathbb{C}$ denote the narrowband detector Fourier spectrum and
-$\\tilde{h}_n(b) \\in \\mathbb{C}$ denote the phase-coherent noiseless signal template
-generated at nominal strain amplitude $h_{0,\\text{inj}}$.
+For each Short Fourier Transform (SFT) epoch `n` of duration `T_SFT`, let
+`x_n(b)` denote the complex narrowband detector spectrum and `h_n(b)` denote the
+phase-coherent noiseless signal template generated at reference strain `h0_inj`.
 
 1. **Adaptive Spectral Support**: Find the minimal contiguous bin window
-   $[b_{\\min}, b_{\\max}]$ around $\\arg\\max_b |\\tilde{h}_n(b)|^2$ capturing at least
-   a fraction $\\eta$ (default $99\\%$) of the template's total narrowband power.
+   `[b_min, b_max]` around `argmax_b |h_n(b)|^2` capturing at least a fraction
+   `eta` (default 99%) of the template's narrowband spectral power.
 
 2. **Zero-Lag Matched Filter & Normalization**:
-   With window normalization $w = 2 / T_\\text{SFT}$, compute:
-   $$P_{0,n} = w^2 \\sum_{b=b_{\\min}}^{b_{\\max}} \\tilde{h}_n^*(b)\\,\\tilde{x}_n(b), \\qquad
-     \\Lambda_n = \\frac{w^2}{h_{0,\\text{inj}}^2} \\sum_{b=b_{\\min}}^{b_{\\max}} |\\tilde{h}_n(b)|^2$$
+   With Fourier window normalization `w = 2 / T_SFT`:
+     `P_{0,n} = w^2 * sum_{b=b_min..b_max} conj(h_n(b)) * x_n(b)`
+     `Lambda_n = (w^2 / h0_inj^2) * sum_{b=b_min..b_max} |h_n(b)|^2`
 
 3. **Off-Source Sliding-Sideband PSD Estimation**:
-   Evaluate cross-correlations $P_{k,n}$ across $2K$ disjoint adjacent frequency shifts
-   $b \\mapsto b + k(b_{\\max} - b_{\\min} + 1)$ for $k \\in \\{-K,\\dots,-1, +1,\\dots,+K\\}$
-   to empirically estimate local non-stationary detector noise standard deviations
-   $\\sigma_{\\cos,n}, \\sigma_{\\sin,n}$ directly from neighboring frequency bins.
+   Evaluate cross-correlations `P_{k,n}` across `2K` disjoint adjacent frequency shifts
+   `b -> b + k * (b_max - b_min + 1)` for `k in {-K..-1, +1..+K}` to empirically
+   estimate local non-stationary detector noise `sigma_{cos,n}`, `sigma_{sin,n}`.
 
 4. **O(N) Inverse-Variance Coherent Quadrature Accumulation**:
-   Accumulate in-phase ($\\hat{h}_{0,\\cos}$) and quadrature ($\\hat{h}_{0,\\sin}$) strain
-   components across all $N$ epochs via vectorized inverse-variance weighting to
-   reconstruct cumulative amplitude $\\hat{h}_0(t)$, phase residual $\\Delta\\phi(t)$,
-   timing offset $\\Delta t(t)$, and signal-to-noise ratio $\\text{SNR}(t)$.
+   Accumulate in-phase (`h0_cos`) and quadrature (`h0_sin`) strain components across
+   all `N` epochs via vectorized inverse-variance weighting (`numpy.cumsum`) to
+   reconstruct cumulative strain `h0(t)`, phase residual `dphi(t)`, timing offset
+   `dt(t)`, and coherent `SNR(t)`.
 """
 
 from __future__ import annotations
 
-from typing import Mapping
+from collections.abc import Mapping
 
 import numpy as np
 from numpy.typing import NDArray
@@ -51,7 +49,7 @@ def find_spectral_support(
     signal_power: NDArray[np.float64], threshold: float = 0.99
 ) -> tuple[int, int]:
     """
-    Identify the contiguous bin interval [min_bin, max_bin] around the spectral peak
+    Identify the contiguous bin interval `[min_bin, max_bin]` around the spectral peak
     capturing at least `threshold` fraction of total template power in O(B) time.
     """
     if signal_power.ndim != 1 or signal_power.size == 0:
@@ -66,14 +64,14 @@ def find_spectral_support(
     max_bin = peak_bin
     captured_power = float(signal_power[peak_bin])
 
+    # Greedily expand one bin left or right using O(1) incremental power updates
+    # while guarding array bounds so edge-adjacent peaks never wrap negative indices.
     while (captured_power / total_power) < threshold:
         can_go_left = min_bin > 0
         can_go_right = max_bin < (n_bins - 1)
         if not can_go_left and not can_go_right:
             break
         if can_go_left and can_go_right:
-            # Expand toward whichever adjacent bin contributes greater spectral power
-            # (ties expand left, matching standard bisect/cumulative convention)
             if signal_power[min_bin - 1] >= signal_power[max_bin + 1]:
                 min_bin -= 1
                 captured_power += float(signal_power[min_bin])
@@ -91,7 +89,7 @@ def find_spectral_support(
 
 
 def _extract_complex_spectrum(entry: SFTBandSlice | NDArray[np.float64]) -> NDArray[np.complex128]:
-    """Accept either SFTBandSlice objects or raw (N, 4) [bin, freq, Re, Im] arrays."""
+    """Normalize either `SFTBandSlice` instances or raw `(N, 4)` matrices into complex spectra."""
     if isinstance(entry, SFTBandSlice):
         return entry.fourier_data
     arr = np.asarray(entry, dtype=np.float64)
@@ -116,10 +114,11 @@ class TemplatedMatchedFilter:
         gating_mode: GatingMode = GatingMode.UNGATED,
     ) -> PulsarRecoverySeries:
         """
-        Execute coherent templated matched filtering across all common GPS epochs.
+        Execute coherent templated matched filtering across all overlapping GPS epochs.
 
-        Complexity: O(N * B_support * K) for spectral cross-correlation + O(N) vectorized
-        inverse-variance cumulative estimation (replacing legacy O(N^2) prefix re-summation).
+        Time complexity is `O(N * B_support * K)` for per-epoch spectral inner products
+        followed by `O(N)` vectorized cumulative inverse-variance combination (replacing
+        `O(N^2)` repeated prefix re-summation).
         """
         common_epochs = sorted(set(real_sfts.keys()) & set(template_sfts.keys()))
         if not common_epochs:
@@ -140,6 +139,7 @@ class TemplatedMatchedFilter:
         h0_sin_epoch = np.empty(n_epochs, dtype=np.float64)
         sigma_sin_epoch = np.empty(n_epochs, dtype=np.float64)
 
+        # Precompute non-zero sideband multipliers [-K, ..., -1, +1, ..., +K]
         sideband_offsets = np.array(
             [k for k in range(-k_sidebands, k_sidebands + 1) if k != 0], dtype=np.int64
         )
@@ -153,19 +153,19 @@ class TemplatedMatchedFilter:
                     f"template spectrum length {tmpl_spec.size}"
                 )
 
+            # 1. Locate contiguous 99%-power frequency support of the template SFT
             signal_power = np.real(tmpl_spec) ** 2 + np.imag(tmpl_spec) ** 2
             min_idx, max_idx = find_spectral_support(signal_power, threshold=threshold)
             support_len = max_idx - min_idx + 1
 
+            # 2. Compute template normalization Lambda_n and zero-lag inner product P_0
             tmpl_win = tmpl_spec[min_idx : max_idx + 1]
             tmpl_conj = np.conj(tmpl_win)
             pure_sum = float(np.sum(signal_power[min_idx : max_idx + 1])) * win_fac_sq
             lambda_norm = pure_sum / h0_inj_sq
-
-            # Zero-lag inner product: sum(conj(T) * R) * win_fac^2
             p0 = complex(np.dot(tmpl_conj, real_spec[min_idx : max_idx + 1])) * win_fac_sq
 
-            # Vectorized off-source sideband cross-correlations
+            # 3. Evaluate 2K off-source frequency-shifted sidebands via matrix-vector product
             starts = min_idx + sideband_offsets * support_len
             ends = max_idx + sideband_offsets * support_len
             in_bounds = (starts >= 0) & (ends < real_spec.size)
@@ -176,21 +176,22 @@ class TemplatedMatchedFilter:
                     f"for off-source background estimation with support width {support_len}."
                 )
 
-            # Build (N_valid_sidebands, support_len) view via advanced indexing
             idx_grid = valid_starts[:, None] + np.arange(support_len, dtype=np.int64)[None, :]
             noise_products = (real_spec[idx_grid] @ tmpl_conj) * win_fac_sq
 
+            # 4. Project complex inner product onto in-phase (cos) & quadrature (sin) estimators
             denom = lambda_norm * h0_injected
             h0_cos_epoch[idx] = np.real(p0) / denom
             h0_sin_epoch[idx] = np.imag(p0) / denom
 
             # Unbiased sample standard deviation (ddof=1) across disjoint off-source sidebands
+            # with a 1e-60 floor to keep inverse-variance weights finite in noiseless tests
             std_real = max(float(np.std(np.real(noise_products), ddof=1)), 1e-60)
             std_imag = max(float(np.std(np.imag(noise_products), ddof=1)), 1e-60)
             sigma_cos_epoch[idx] = std_real / denom
             sigma_sin_epoch[idx] = std_imag / denom
 
-        # O(N) vectorized cumulative inverse-variance weighted quadrature estimators
+        # 5. O(N) vectorized cumulative inverse-variance weighted quadrature accumulation
         inv_var_cos = 1.0 / np.square(sigma_cos_epoch)
         cum_weight_cos = np.cumsum(inv_var_cos)
         h0_cos_cum = np.cumsum(h0_cos_epoch * inv_var_cos) / cum_weight_cos
@@ -201,7 +202,8 @@ class TemplatedMatchedFilter:
         h0_sin_cum = np.cumsum(h0_sin_epoch * inv_var_sin) / cum_weight_sin
         sigma_h0_sin_cum = np.sqrt(1.0 / cum_weight_sin)
 
-        # Per-epoch and cumulative amplitude & phase with singularity-free error propagation
+        # 6. First-order error propagation for amplitude h0 = hypot(h0_cos, h0_sin) and
+        #    phase dphi = atan2(h0_sin, h0_cos) in singularity-free algebraic form
         h0_epoch = np.hypot(h0_cos_epoch, h0_sin_epoch)
         h0_epoch_safe = np.maximum(h0_epoch, 1e-60)
         sigma_h0_epoch = (
