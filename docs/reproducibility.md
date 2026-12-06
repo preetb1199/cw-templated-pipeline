@@ -18,10 +18,12 @@ All synthetic data generation, glitch schedules, Monte Carlo ensembles, and show
    mypy src
    pytest -v --cov=cw_templated --cov-report=term-missing
    ```
-3. **Regenerate all showcase, Monte Carlo validation, and benchmark figures (PNG + SVG):**
+3. **Regenerate all synthetic showcase, Monte Carlo validation, benchmark, and architecture figures (PNG + SVG):**
    ```bash
    python scripts/generate_showcase_assets.py
+   python scripts/generate_architecture_diagram.py
    ```
+   *(Published LIGO O4a figures in `docs/assets/published_results/` are unmodified CC BY 4.0 excerpts from Baxi et al. 2026 and are never overwritten by synthetic generator scripts; see [Figure Provenance](figure_provenance.md).)*
 4. **Run standalone local benchmarks:**
    ```bash
    cw-templated benchmark --output-dir ./benchmark_output --seed 2026
@@ -35,5 +37,5 @@ All synthetic data generation, glitch schedules, Monte Carlo ensembles, and show
 
 ## Reproducibility Boundaries
 
-- **Fully Reproducible Locally:** Core matched-filter estimators, Kepler solver, inverse-Tukey synthetic simulator, segment indexing, `.npz` archive auditing/backfill, Monte Carlo statistical validation, local performance benchmarks, and all plots/reports in `docs/assets/`.
-- **Not Reproducible Without Authorized IGWN Access:** Actual LIGO O4 `H1`/`L1` detector strain SFTs, official O4 hardware-injection parameter configurations, JPL DE405 ephemeris files, and operational Caltech cluster cron jobs. See [igwn_integration.md](igwn_integration.md) and [limitations.md](limitations.md).
+- **Fully Reproducible Locally:** Core matched-filter estimators, Kepler solver, inverse-Tukey synthetic simulator, segment indexing, `.npz` archive auditing/backfill, Monte Carlo statistical validation, local performance benchmarks, and all generated plots in `docs/assets/architecture/`, `docs/assets/synthetic_validation/`, and `docs/assets/benchmarks/`.
+- **Not Reproducible Without Authorized IGWN Access:** Actual LIGO O4 `H1`/`L1` detector strain SFTs (which produced the published figures in `docs/assets/published_results/`), official O4 hardware-injection parameter configurations, JPL DE405 ephemeris files, and operational cluster cron jobs. See [figure_provenance.md](figure_provenance.md), [igwn_integration.md](igwn_integration.md), and [limitations.md](limitations.md).

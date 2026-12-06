@@ -128,7 +128,10 @@ def main() -> None:
     from cw_templated.cli import run_synthetic_demo
 
     assets_dir = repo_root / "docs" / "assets"
-    assets_dir.mkdir(parents=True, exist_ok=True)
+    synth_dir = assets_dir / "synthetic_validation"
+    bench_dir = assets_dir / "benchmarks"
+    synth_dir.mkdir(parents=True, exist_ok=True)
+    bench_dir.mkdir(parents=True, exist_ok=True)
 
     # 1. Synthetic paired H1/L1 Gated & Ungated showcase figures
     with tempfile.TemporaryDirectory(prefix="cw_showcase_") as tmp:
@@ -152,7 +155,7 @@ def main() -> None:
         for src in selected:
             if not src.is_file():
                 raise FileNotFoundError(f"Expected showcase figure was not generated: {src}")
-            dst_png = assets_dir / src.name.lower()
+            dst_png = synth_dir / src.name.lower()
             shutil.copy2(src, dst_png)
             src_svg = src.with_suffix(".svg")
             if src_svg.is_file():
@@ -160,7 +163,7 @@ def main() -> None:
             print(f"Copied showcase figure -> {dst_png}")
 
     # 2. Monte Carlo statistical validation figure
-    mc_stats = _generate_monte_carlo_figure(assets_dir, seed=2026)
+    mc_stats = _generate_monte_carlo_figure(synth_dir, seed=2026)
     print("Monte Carlo validation metrics:", json.dumps(mc_stats, indent=2))
 
     # 3. Measured local performance benchmark figure + JSON
@@ -169,9 +172,9 @@ def main() -> None:
         bm_results = run_benchmark_suite(
             quick=False, seed=2026, output_dir=btmp_path, render_plots=True
         )
-        shutil.copy2(btmp_path / "benchmark_scaling.png", assets_dir / "benchmark_scaling.png")
-        shutil.copy2(btmp_path / "benchmark_scaling.svg", assets_dir / "benchmark_scaling.svg")
-        print("Saved measured benchmark plot ->", assets_dir / "benchmark_scaling.png")
+        shutil.copy2(btmp_path / "benchmark_scaling.png", bench_dir / "benchmark_scaling.png")
+        shutil.copy2(btmp_path / "benchmark_scaling.svg", bench_dir / "benchmark_scaling.svg")
+        print("Saved measured benchmark plot ->", bench_dir / "benchmark_scaling.png")
         print("Benchmark summary JSON:\n", json.dumps(bm_results, indent=2))
 
 

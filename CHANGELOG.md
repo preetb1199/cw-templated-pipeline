@@ -23,8 +23,9 @@ This project follows [Semantic Versioning](https://semver.org/).
 - Expanded `cw-templated` CLI from 2 to 8 subcommands: `demo`, `validate-config`, `simulate`, `audit-archive`, `backfill-archive`, `analyze`, `report`, and `benchmark`.
 - Upgraded static HTML5 portal (`reporting.py`) with explicit synthetic/archive provenance banners, per-pulsar diagnostic detail subpages, and downloadable JSON/TSV/CSV exports using strictly relative paths.
 - Added reproducible local benchmark suite (`benchmarks.py`) and Monte Carlo statistical validation suite (`tests/test_monte_carlo_validation.py`).
-- Rebuilt all showcase figures with unmistakable `[SYNTHETIC]` labels and companion SVG vector outputs.
-- Added verified publication metadata (`CITATION.cff`, BibTeX, DOI `10.1088/1361-6382/ae7adb`, `arXiv:2601.09918`), comprehensive `docs/` documentation suite, `CONTRIBUTING.md`, and an executable synthetic tutorial notebook.
+- Rebuilt all synthetic showcase figures with unmistakable `[SYNTHETIC]` labels and companion SVG vector outputs under `docs/assets/synthetic_validation/` and `docs/assets/benchmarks/`.
+- Integrated 11 verified, unaltered peer-reviewed LIGO O4a published figures from the *Classical and Quantum Gravity* Version of Record (Baxi et al. 2026, CC BY 4.0) under `docs/assets/published_results/`, plus a deterministic vector pipeline architecture diagram (`docs/assets/architecture/`).
+- Added dedicated research and provenance documentation: `docs/research_results.md` (verified CQG Table 3 quantitative O4a findings), `docs/figure_gallery.md` (17 categorized figures), `docs/publications.md`, and `docs/figure_provenance.md` (asset mapping & excluded-figures log), alongside `CITATION.cff`, `CONTRIBUTING.md`, and an executable synthetic tutorial notebook.
 
 ## [1.0.0] - 2026-12-03
 

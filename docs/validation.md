@@ -4,7 +4,7 @@ All quantitative verification experiments below are executed deterministically o
 
 ## 1. Monte Carlo Uncertainty Calibration & Coherent SNR Scaling
 
-![Synthetic Monte Carlo Statistical Validation](assets/monte_carlo_validation.png)
+![Synthetic Monte Carlo Statistical Validation](assets/synthetic_validation/monte_carlo_validation.png)
 
 *Figure 1 (Synthetic): Standardized pull calibration ($N_{\text{trials}} = 200$, $N_{\text{SFT}} = 32$, $K = 25$ off-source sidebands, `seed = 2026`) and coherent $\mathrm{SNR} \propto \sqrt{N_{\text{SFT}}}$ scaling.*
 

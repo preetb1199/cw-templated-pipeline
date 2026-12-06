@@ -4,6 +4,10 @@
 
 ## End-to-End Dataflow
 
+![CW Templated Matched-Filter Pipeline Architecture](assets/architecture/pipeline_architecture.png)
+
+*Vector original: [`docs/assets/architecture/pipeline_architecture.svg`](assets/architecture/pipeline_architecture.svg) (regenerated deterministically via `python scripts/generate_architecture_diagram.py`).*
+
 ```mermaid
 flowchart LR
     subgraph Input["1. Ingestion & Active Segments"]

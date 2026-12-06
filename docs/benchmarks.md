@@ -10,7 +10,7 @@ All benchmarks below were measured locally using `cw-templated benchmark --seed 
 - **Python / NumPy:** Python `3.12.8`, NumPy `2.5.5`
 - **PRNG Seed:** `2026`
 
-![Measured Local Performance Benchmarks](assets/benchmark_scaling.png)
+![Measured Local Performance Benchmarks](assets/benchmarks/benchmark_scaling.png)
 
 ## 1. Cumulative IVW Accumulation: $O(N)$ Vectorized `cumsum` vs. $O(N^2)$ Prefix Loop
 
