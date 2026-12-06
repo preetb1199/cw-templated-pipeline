@@ -162,8 +162,11 @@ def main() -> None:
                 shutil.copy2(src_svg, dst_png.with_suffix(".svg"))
             print(f"Copied showcase figure -> {dst_png}")
 
-    # 2. Monte Carlo statistical validation figure
+    # 2. Monte Carlo statistical validation figure + machine-readable JSON
     mc_stats = _generate_monte_carlo_figure(synth_dir, seed=2026)
+    (synth_dir / "monte_carlo_metrics.json").write_text(
+        json.dumps(mc_stats, indent=2, allow_nan=False) + "\n", encoding="utf-8"
+    )
     print("Monte Carlo validation metrics:", json.dumps(mc_stats, indent=2))
 
     # 3. Measured local performance benchmark figure + JSON
@@ -174,6 +177,7 @@ def main() -> None:
         )
         shutil.copy2(btmp_path / "benchmark_scaling.png", bench_dir / "benchmark_scaling.png")
         shutil.copy2(btmp_path / "benchmark_scaling.svg", bench_dir / "benchmark_scaling.svg")
+        shutil.copy2(btmp_path / "benchmark_results.json", bench_dir / "benchmark_results.json")
         print("Saved measured benchmark plot ->", bench_dir / "benchmark_scaling.png")
         print("Benchmark summary JSON:\n", json.dumps(bm_results, indent=2))
 

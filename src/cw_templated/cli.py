@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import math
 import sys
 import time
 from collections.abc import Sequence
@@ -17,6 +18,7 @@ from cw_templated import __version__
 from cw_templated.benchmarks import format_benchmark_markdown, run_benchmark_suite
 from cw_templated.config import PipelineConfig, SFTConfig
 from cw_templated.models import (
+    DataProvenance,
     Detector,
     EnsembleCalibrationSummary,
     GatingMode,
@@ -25,6 +27,7 @@ from cw_templated.models import (
     save_pulsar_catalog_json,
 )
 from cw_templated.pipeline import (
+    AuditMode,
     DayAuditStatus,
     atomic_save_epoch_shard,
     audit_archive_directory,
@@ -38,6 +41,7 @@ from cw_templated.reporting import (
     export_calibration_csv,
     export_calibration_tsv,
     export_summary_json,
+    render_report_from_summary_json,
 )
 from cw_templated.segments import SegmentIndex
 from cw_templated.templates import (
@@ -45,7 +49,12 @@ from cw_templated.templates import (
     LALPulsarTemplateBackend,
     TemplateBackend,
     generate_synthetic_o4_catalog,
+    gps_leap_seconds,
 )
+
+
+def _fmt_num(val: float, fmt: str, fallback: str = "n/a") -> str:
+    return format(val, fmt) if math.isfinite(val) else fallback
 
 
 def _print_summary_banner(summary: EnsembleCalibrationSummary) -> None:
@@ -55,17 +64,18 @@ def _print_summary_banner(summary: EnsembleCalibrationSummary) -> None:
     print(f"\n{'=' * 96}")
     print(
         f" {det} [{mode}] Ensemble Calibration Summary  |  "
-        f"Pulsars: {len(summary.results)} (Isolated + Binary)"
+        f"Pulsars: {len(summary.results)} (Isolated + Binary)  |  "
+        f"Provenance: {summary.provenance.value}"
     )
     print(
-        f" Weighted Fractional h0 Diff : {summary.weighted_fractional_diff:+.5f} "
-        f"+/- {summary.sigma_weighted_fractional_diff:.5f}   "
-        f"(chi2/dof = {summary.reduced_chi2_amplitude:.2f})"
+        f" Weighted Fractional h0 Diff : {_fmt_num(summary.weighted_fractional_diff, '+.5f')} "
+        f"+/- {_fmt_num(summary.sigma_weighted_fractional_diff, '.5f')}   "
+        f"(chi2/dof = {_fmt_num(summary.reduced_chi2_amplitude, '.2f')})"
     )
     print(
-        f" Weighted Timing Offset      : {summary.weighted_time_offset_us:+.2f} "
-        f"+/- {summary.sigma_weighted_time_offset_us:.2f} us   "
-        f"(chi2/dof = {summary.reduced_chi2_phase:.2f})"
+        f" Weighted Timing Offset      : {_fmt_num(summary.weighted_time_offset_us, '+.2f')} "
+        f"+/- {_fmt_num(summary.sigma_weighted_time_offset_us, '.2f')} us   "
+        f"(chi2/dof = {_fmt_num(summary.reduced_chi2_phase, '.2f')})"
     )
     print(f"{'-' * 96}")
     print(
@@ -75,18 +85,43 @@ def _print_summary_banner(summary: EnsembleCalibrationSummary) -> None:
     print(f"{'-' * 96}")
     for r in summary.results:
         kind = "Binary" if r.pulsar.is_binary else "Isolated"
+        ph_s = _fmt_num(r.final_phase_rad, "+12.4f", fallback=f"{'N/A':>12}")
+        to_s = _fmt_num(r.time_offset_us, "+10.1f", fallback=f"{'N/A':>10}")
         print(
             f"P{r.pulsar.pulsar_id:02d}   {kind:<9} {r.pulsar.f0_hz:10.2f} "
             f"{r.pulsar.h0:12.3e} {r.final_h0:12.3e} "
-            f"{r.fractional_h0_diff:+11.4f} {r.final_phase_rad:+12.4f} "
-            f"{r.time_offset_us:+10.1f} {r.final_snr:5.1f}/{r.final_expected_snr:<5.1f}"
+            f"{r.fractional_h0_diff:+11.4f} {ph_s} "
+            f"{to_s} {r.final_snr:5.1f}/{r.final_expected_snr:<5.1f}"
         )
     print(f"{'=' * 96}")
 
 
 def _gps_to_utc_date(gps_sec: int) -> datetime.date:
     epoch = datetime.datetime(1980, 1, 6, tzinfo=datetime.timezone.utc)
-    return (epoch + datetime.timedelta(seconds=int(gps_sec) - 18)).date()
+    leap = int(gps_leap_seconds(np.array([float(gps_sec)], dtype=np.float64))[0])
+    return (epoch + datetime.timedelta(seconds=int(gps_sec) - leap)).date()
+
+
+def _guard_output_dir(output_dir: Path, *, overwrite: bool) -> None:
+    """Prevent accidental mixing of fresh outputs into a non-empty existing directory."""
+    if output_dir.exists():
+        if not output_dir.is_dir():
+            raise FileExistsError(f"Output path exists and is not a directory: {output_dir}")
+        if not overwrite and any(output_dir.iterdir()):
+            raise FileExistsError(
+                f"Output directory is not empty: {output_dir}. "
+                "Use an empty directory or pass --overwrite to allow writing into it."
+            )
+
+
+def _validate_positive_int(name: str, value: int) -> None:
+    if isinstance(value, bool) or value < 1:
+        raise ValueError(f"{name} must be an integer >= 1, got {value!r}")
+
+
+def _validate_glitch_rate(value: float) -> None:
+    if not math.isfinite(value) or not (0.0 <= value <= 1.0):
+        raise ValueError(f"--glitch-rate must be finite and in [0.0, 1.0], got {value!r}")
 
 
 def run_synthetic_demo(
@@ -98,12 +133,18 @@ def run_synthetic_demo(
     glitch_rate: float = 0.25,
     render_plots: bool = True,
     save_svg: bool = False,
+    overwrite: bool = False,
 ) -> list[EnsembleCalibrationSummary]:
     """
     Execute an end-to-end controlled paired synthetic O4 CW verification showcase across
     H1 & L1 in both Ungated and Gated modes using 100% simulated data with actual
-    time-domain transient glitches and inverse-Tukey gating windows.
+    time-domain transient glitches and oracle-location inverse-Tukey gating windows.
     """
+    _validate_positive_int("--epochs", n_epochs)
+    _validate_positive_int("--workers", workers)
+    _validate_glitch_rate(glitch_rate)
+    _guard_output_dir(output_dir, overwrite=overwrite)
+
     t0 = time.perf_counter()
     output_dir.mkdir(parents=True, exist_ok=True)
     catalog = generate_synthetic_o4_catalog(seed=seed)
@@ -158,6 +199,7 @@ def run_synthetic_demo(
                 segments=segments,
                 sft_config=sft_cfg,
                 workers=workers,
+                provenance=DataProvenance.SYNTHETIC,
             )
             summaries.append(summary)
             by_det_mode[(det, mode)] = summary
@@ -173,6 +215,7 @@ def run_synthetic_demo(
 
     metadata: dict[str, Any] = {
         "pipeline_version": __version__,
+        "provenance": DataProvenance.SYNTHETIC.value,
         "data_provenance": "synthetic (AnalyticCWSimulatorBackend)",
         "seed": seed,
         "n_epochs_requested": n_epochs,
@@ -182,7 +225,9 @@ def run_synthetic_demo(
         **duty_stats,
     }
     json_path = export_summary_json(
-        summaries, output_dir / "calibration_summary.json", metadata=metadata
+        summaries,
+        output_dir / "calibration_summary.json",
+        metadata=metadata,
     )
     download_links["Structured JSON Summary"] = json_path
 
@@ -241,7 +286,7 @@ def run_synthetic_demo(
         pulsar_plots=pulsar_plots,
         download_links=download_links,
         metadata=metadata,
-        is_synthetic=True,
+        provenance=DataProvenance.SYNTHETIC,
     )
     elapsed = time.perf_counter() - t0
     print(f"Generated static HTML5 portal: {portal_path} (completed in {elapsed:.2f}s)")
@@ -256,11 +301,21 @@ def run_simulate_archive(
     glitch_rate: float = 0.15,
     detectors: Sequence[Detector] = (Detector.H1, Detector.L1),
     catalog_path: Path | None = None,
+    overwrite: bool = False,
 ) -> Path:
     """
     Generate a complete standalone synthetic `.npz` archive, active segment files,
-    pulsar catalog JSON, and ready-to-run `pipeline.toml` under `output_dir`.
+    pulsar catalog JSON, `simulation_manifest.json` (for authoritative audits), and
+    ready-to-run `pipeline.toml` under `output_dir`.
     """
+    _validate_positive_int("--epochs", n_epochs)
+    _validate_glitch_rate(glitch_rate)
+    if not detectors:
+        raise ValueError("detectors must be non-empty.")
+    if len(set(detectors)) != len(detectors):
+        raise ValueError(f"Duplicate detector specified: {[d.value for d in detectors]}")
+    _guard_output_dir(output_dir, overwrite=overwrite)
+
     out = output_dir.resolve()
     archive_root = out / "prepared_archive"
     seg_root = out / "segments"
@@ -282,6 +337,9 @@ def run_simulate_archive(
 
     dates_used = sorted({_gps_to_utc_date(g) for g in gps_epochs})
     start_date, end_date = dates_used[0], dates_used[-1]
+    expected_epochs_by_date: dict[str, list[int]] = {}
+    for g in gps_epochs:
+        expected_epochs_by_date.setdefault(_gps_to_utc_date(g).isoformat(), []).append(g)
 
     for det in detectors:
         det_seg_dir = seg_root / det.value
@@ -310,15 +368,43 @@ def run_simulate_archive(
                     day = _gps_to_utc_date(g)
                     by_day_r.setdefault(day, {})[g] = r_all[g]
                     by_day_t.setdefault(day, {})[g] = t_all[g]
+                base_meta = {
+                    "pulsar_id": p.pulsar_id,
+                    "pulsar_fingerprint": p.parameter_fingerprint(),
+                    "detector": det.value,
+                    "gating_mode": mode.value,
+                    "tsft_sec": 1800,
+                    "provenance": DataProvenance.SYNTHETIC.value,
+                    "backend": type(sim).__name__,
+                }
                 for day in sorted(by_day_r.keys()):
                     atomic_save_epoch_shard(
                         shard_path_for(archive_root, "real", det, mode, p.pulsar_id, day),
                         by_day_r[day],
+                        metadata={**base_meta, "kind": "real"},
                     )
                     atomic_save_epoch_shard(
                         shard_path_for(archive_root, "template", det, mode, p.pulsar_id, day),
                         by_day_t[day],
+                        metadata={**base_meta, "kind": "template"},
                     )
+
+    manifest_path = out / "simulation_manifest.json"
+    manifest_payload = {
+        "pipeline_version": __version__,
+        "provenance": DataProvenance.SYNTHETIC.value,
+        "seed": seed,
+        "glitch_rate": glitch_rate,
+        "detectors": [d.value for d in detectors],
+        "gating_modes": [GatingMode.UNGATED.value, GatingMode.GATED.value],
+        "start_date": start_date.isoformat(),
+        "end_date": end_date.isoformat(),
+        "n_epochs": n_epochs,
+        "expected_epochs_by_date": expected_epochs_by_date,
+    }
+    manifest_path.write_text(
+        json.dumps(manifest_payload, indent=2, allow_nan=False) + "\n", encoding="utf-8"
+    )
 
     det_toml = ", ".join(f'"{d.value}"' for d in detectors)
     cfg_path = out / "pipeline.toml"
@@ -326,6 +412,7 @@ def run_simulate_archive(
         f"# Auto-generated synthetic archive configuration (seed={seed})\n"
         f"[run]\n"
         f'name = "Synthetic-O4"\n'
+        f'provenance = "synthetic"\n'
         f'start_date = "{start_date.isoformat()}"\n'
         f'end_date = "{end_date.isoformat()}"\n'
         f"detectors = [{det_toml}]\n"
@@ -346,94 +433,34 @@ def run_simulate_archive(
     )
     print(
         f"Synthesized standalone archive under {out}\n"
-        f"  Catalog : {saved_catalog} ({len(catalog)} pulsars)\n"
-        f"  Config  : {cfg_path}\n"
-        f"  Span    : {start_date} .. {end_date} ({n_epochs} epochs/pulsar)\n"
-        f"  Reports : {reports_root}"
+        f"  Catalog  : {saved_catalog} ({len(catalog)} pulsars)\n"
+        f"  Manifest : {manifest_path}\n"
+        f"  Config   : {cfg_path}\n"
+        f"  Span     : {start_date} .. {end_date} ({n_epochs} epochs/pulsar)\n"
+        f"  Reports  : {reports_root}"
     )
     return cfg_path
 
 
-def _render_report_from_summary_json(summary_json: Path, output_dir: Path) -> Path:
-    """Rebuild portable HTML5 report and TSV/CSV tables directly from a saved summary JSON."""
-    payload = json.loads(summary_json.read_text(encoding="utf-8"))
-    out = output_dir.resolve()
-    out.mkdir(parents=True, exist_ok=True)
-    meta = payload.get("metadata", {})
-    is_synthetic = "synthetic" in str(meta.get("data_provenance", "synthetic")).lower()
-
-    tables_dir = out / "tables"
-    tables_dir.mkdir(parents=True, exist_ok=True)
-    rows_sections: list[str] = []
-    dl_links: list[str] = []
-
-    for ens in payload.get("ensembles", []):
-        det = str(ens["detector"])
-        mode = str(ens["gating_mode"])
-        tsv_path = tables_dir / f"{det}_{mode}_table.tsv"
-        header = "\t".join(
-            [
-                "PulsarID",
-                "Kind",
-                "Freq_Hz",
-                "Injected_h0",
-                "Recovered_h0",
-                "Sigma_h0",
-                "Phase_rad",
-                "Sigma_Phase_rad",
-                "Frac_Diff",
-                "Time_Offset_us",
-                "Recovered_SNR",
-                "Expected_SNR",
-                "N_SFTs",
-            ]
+def _load_expected_epochs_manifest(
+    manifest_path: Path,
+) -> dict[datetime.date, list[int]]:
+    """Parse a JSON manifest containing `expected_epochs_by_date` for authoritative audits."""
+    payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict) or "expected_epochs_by_date" not in payload:
+        raise ValueError(
+            f"Manifest {manifest_path} must be a JSON object with 'expected_epochs_by_date'."
         )
-        t_lines = [header]
-        r_html: list[str] = []
-        for p in ens.get("pulsars", []):
-            kind = "Binary" if p.get("is_binary") else "Isolated"
-            t_lines.append(
-                f"{p['pulsar_id']}\t{kind.lower()}\t{p['f0_hz']:.6f}\t{p['injected_h0']:.6e}\t"
-                f"{p['recovered_h0']:.6e}\t{p['sigma_h0']:.6e}\t{p['phase_rad']:+.6f}\t"
-                f"{p['sigma_phase_rad']:.6f}\t{p['fractional_h0_diff']:+.6f}\t"
-                f"{p['time_offset_us']:+.3f}\t{p['snr']:.2f}\t{p['expected_snr']:.2f}\t{p['n_sfts']}"
-            )
-            r_html.append(
-                f"<tr><td>P{int(p['pulsar_id']):02d}</td><td>{kind}</td>"
-                f"<td>{p['f0_hz']:.2f}</td><td>{p['injected_h0']:.2e}</td>"
-                f"<td>{p['recovered_h0']:.2e} &plusmn; {p['sigma_h0']:.2e}</td>"
-                f"<td>{p['fractional_h0_diff']:+.4f}</td>"
-                f"<td>{p['phase_rad']:+.4f} &plusmn; {p['sigma_phase_rad']:.4f}</td>"
-                f"<td>{p['time_offset_us']:+.2f}</td>"
-                f"<td>{p['snr']:.1f} / {p['expected_snr']:.1f}</td></tr>"
-            )
-        tsv_path.write_text("\n".join(t_lines) + "\n", encoding="utf-8")
-        rel_tsv = tsv_path.relative_to(out).as_posix()
-        dl_links.append(f'<a href="{rel_tsv}" download>{det} {mode} TSV</a>')
-        rows_sections.append(
-            f"<section><h2>{det} &mdash; {mode}</h2>"
-            f"<p>Weighted &delta;h<sub>0</sub>/h<sub>0</sub> = "
-            f"{ens['weighted_fractional_h0_diff']:+.4f} &plusmn; "
-            f"{ens['sigma_weighted_fractional_h0_diff']:.4f} | "
-            f"Weighted &Delta;t = {ens['weighted_time_offset_us']:+.2f} &plusmn; "
-            f"{ens['sigma_weighted_time_offset_us']:.2f} &mu;s</p>"
-            f"<table><thead><tr><th>ID</th><th>Type</th><th>Freq [Hz]</th>"
-            f"<th>Inj h<sub>0</sub></th><th>Rec h<sub>0</sub></th><th>Frac Diff</th>"
-            f"<th>Phase [rad]</th><th>&Delta;t [&mu;s]</th><th>SNR (R/E)</th></tr></thead>"
-            f"<tbody>{''.join(r_html)}</tbody></table></section>"
-        )
-
-    banner = "<p><strong>SYNTHETIC DATA REPORT</strong></p>" if is_synthetic else ""
-    index_path = out / "index.html"
-    index_path.write_text(
-        f"<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
-        f"<title>CW Templated Report</title></head><body>"
-        f"<h1>CW Templated Calibration Report</h1>{banner}"
-        f"<p>Downloads: {' | '.join(dl_links)}</p>"
-        f"{''.join(rows_sections)}</body></html>\n",
-        encoding="utf-8",
-    )
-    return index_path
+    raw = payload["expected_epochs_by_date"]
+    if not isinstance(raw, dict):
+        raise ValueError("'expected_epochs_by_date' must map ISO date strings to GPS epoch lists.")
+    parsed: dict[datetime.date, list[int]] = {}
+    for date_str, epochs in raw.items():
+        d = datetime.date.fromisoformat(str(date_str))
+        if not isinstance(epochs, list):
+            raise ValueError(f"Expected list of GPS epochs for {date_str}.")
+        parsed[d] = [int(g) for g in epochs]
+    return parsed
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -460,6 +487,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_demo.add_argument("--glitch-rate", type=float, default=0.25)
     p_demo.add_argument("--no-plots", action="store_true")
     p_demo.add_argument("--svg", action="store_true", help="Also emit companion SVG plots.")
+    p_demo.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Allow writing into an existing non-empty output directory.",
+    )
 
     # 2. validate-config
     p_cfg = sub.add_parser(
@@ -481,6 +513,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--detectors", nargs="+", choices=["H1", "L1"], default=["H1", "L1"]
     )
     p_sim.add_argument("--catalog", type=Path, default=None)
+    p_sim.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Allow writing into an existing non-empty output directory.",
+    )
 
     # 4. audit-archive
     p_aud = sub.add_parser(
@@ -489,6 +526,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_aud.add_argument("--config", type=Path, required=True)
     p_aud.add_argument("--catalog", type=Path, required=True)
+    p_aud.add_argument(
+        "--manifest",
+        type=Path,
+        default=None,
+        help="Optional JSON manifest with expected_epochs_by_date for authoritative completeness.",
+    )
     p_aud.add_argument("--json-out", type=Path, default=None)
 
     # 5. backfill-archive
@@ -501,6 +544,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_bf.add_argument(
         "--backend", choices=["analytic", "lalsuite"], default="analytic"
     )
+    p_bf.add_argument(
+        "--allow-analytic-backfill",
+        action="store_true",
+        help=(
+            "Explicitly permit --backend analytic on non-synthetic configs "
+            "(for testing only; observational LIGO archives require --backend lalsuite)."
+        ),
+    )
+    p_bf.add_argument(
+        "--overwrite-conflicts",
+        action="store_true",
+        help="Regenerate template shards whose parameter fingerprint or backend conflicts.",
+    )
     p_bf.add_argument("--fsync", action="store_true")
 
     # 6. analyze
@@ -512,13 +568,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_an.add_argument("--catalog", type=Path, required=True)
     p_an.add_argument("--output-dir", type=Path, default=None)
     p_an.add_argument("--skip-invalid-epochs", action="store_true")
+    p_an.add_argument(
+        "--permissive",
+        action="store_true",
+        help="Log warnings and continue on corrupt shards or missing catalog pulsars.",
+    )
+    p_an.add_argument(
+        "--require-segments",
+        action="store_true",
+        help="Fail if active injection segment files are missing for any detector.",
+    )
     p_an.add_argument("--synthetic-label", action="store_true")
     p_an.add_argument("--no-plots", action="store_true")
 
     # 7. report
     p_rep = sub.add_parser(
         "report",
-        help="Generate HTML and TSV summary reports from an existing calibration_summary.json.",
+        help="Generate HTML and TSV/CSV reports from an existing calibration_summary.json.",
     )
     p_rep.add_argument("--summary-json", type=Path, required=True)
     p_rep.add_argument("--output-dir", type=Path, required=True)
@@ -537,229 +603,292 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """CLI entrypoint returning POSIX exit code `0` on success."""
+    """CLI entrypoint returning POSIX exit code `0` on success, `2` on input/audit errors."""
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    if args.command == "demo":
-        run_synthetic_demo(
-            args.output_dir,
-            n_epochs=args.epochs,
-            workers=args.workers,
-            seed=args.seed,
-            glitch_rate=args.glitch_rate,
-            render_plots=not args.no_plots,
-            save_svg=args.svg,
-        )
-        return 0
-
-    if args.command == "validate-config":
-        cfg = PipelineConfig.from_toml(args.config)
-        print(
-            f"Configuration valid: run={cfg.run_name} "
-            f"span={cfg.start_date}..{cfg.end_date} "
-            f"detectors={[d.value for d in cfg.detectors]} "
-            f"modes={[m.value for m in cfg.gating_modes]} "
-            f"Tsft={cfg.sft.tsft_seconds}s ddof={cfg.sft.sideband_ddof}"
-        )
-        return 0
-
-    if args.command == "simulate":
-        dets = [Detector(d) for d in args.detectors]
-        run_simulate_archive(
-            args.output_dir,
-            n_epochs=args.epochs,
-            seed=args.seed,
-            glitch_rate=args.glitch_rate,
-            detectors=dets,
-            catalog_path=args.catalog,
-        )
-        return 0
-
-    if args.command == "audit-archive":
-        cfg = PipelineConfig.from_toml(args.config)
-        pulsars: list[PulsarInjection] = load_pulsar_catalog(args.catalog)
-        pids = [p.pulsar_id for p in pulsars]
-        all_records: list[dict[str, Any]] = []
-        has_issues = False
-        for det in cfg.detectors:
-            for mode in cfg.gating_modes:
-                recs = audit_archive_directory(
-                    cfg.paths.archive_root,
-                    det,
-                    mode,
-                    cfg.start_date,
-                    cfg.end_date,
-                    pids,
-                    tsft_sec=cfg.sft.tsft_seconds,
-                )
-                counts = {st.value: 0 for st in DayAuditStatus}
-                for r in recs:
-                    counts[r.status.value] += 1
-                    bad_states = (
-                        DayAuditStatus.CORRUPT,
-                        DayAuditStatus.PARTIAL,
-                        DayAuditStatus.MISSING,
-                    )
-                    if r.status in bad_states:
-                        has_issues = True
-                    all_records.append(
-                        {
-                            "detector": r.detector.value,
-                            "gating_mode": r.gating_mode.value,
-                            "date": r.date.isoformat(),
-                            "status": r.status.value,
-                            "upstream_sft_count": r.upstream_sft_count,
-                            "missing_real_entries": r.missing_real_entries,
-                            "missing_template_entries": r.missing_template_entries,
-                            "corrupt_shards": r.corrupt_shards,
-                            "incomplete_pulsars": list(r.incomplete_pulsars),
-                        }
-                    )
-                print(f"[{det.value}_{mode.value}] {counts}")
-        if args.json_out is not None:
-            args.json_out.parent.mkdir(parents=True, exist_ok=True)
-            args.json_out.write_text(json.dumps(all_records, indent=2) + "\n", encoding="utf-8")
-        return 2 if has_issues else 0
-
-    if args.command == "backfill-archive":
-        cfg = PipelineConfig.from_toml(args.config)
-        pulsars = load_pulsar_catalog(args.catalog)
-        backend: TemplateBackend
-        if args.backend == "lalsuite":
-            if cfg.paths.earth_ephemeris is None or cfg.paths.sun_ephemeris is None:
-                print(
-                    "Error: --backend lalsuite requires earth_ephemeris and "
-                    "sun_ephemeris in config.",
-                    file=sys.stderr,
-                )
-                return 1
-            backend = LALPulsarTemplateBackend(
-                cfg.paths.earth_ephemeris, cfg.paths.sun_ephemeris
+    try:
+        if args.command == "demo":
+            run_synthetic_demo(
+                args.output_dir,
+                n_epochs=args.epochs,
+                workers=args.workers,
+                seed=args.seed,
+                glitch_rate=args.glitch_rate,
+                render_plots=not args.no_plots,
+                save_svg=args.svg,
+                overwrite=args.overwrite,
             )
-        else:
-            backend = AnalyticCWSimulatorBackend(oversample_factor=4)
+            return 0
 
-        total_added = 0
-        for det in cfg.detectors:
-            for mode in cfg.gating_modes:
-                added = backfill_missing_templates_from_real_shards(
-                    cfg.paths.archive_root,
-                    det,
-                    mode,
-                    cfg.start_date,
-                    cfg.end_date,
-                    pulsars,
-                    backend,
-                    tsft_sec=cfg.sft.tsft_seconds,
-                    narrowband_hz=cfg.sft.narrowband_hz,
-                    fsync=args.fsync,
-                )
-                total_added += added
-                print(f"[{det.value}_{mode.value}] backfilled {added} shard entries")
-        print(f"Total entries added: {total_added}")
-        return 0
+        if args.command == "validate-config":
+            cfg = PipelineConfig.from_toml(args.config)
+            print(
+                f"Configuration valid: run={cfg.run_name} "
+                f"provenance={cfg.provenance.value} "
+                f"span={cfg.start_date}..{cfg.end_date} "
+                f"detectors={[d.value for d in cfg.detectors]} "
+                f"modes={[m.value for m in cfg.gating_modes]} "
+                f"Tsft={cfg.sft.tsft_seconds}s ddof={cfg.sft.sideband_ddof}"
+            )
+            return 0
 
-    if args.command == "analyze":
-        cfg = PipelineConfig.from_toml(args.config)
-        pulsars = load_pulsar_catalog(args.catalog)
-        out_dir: Path = args.output_dir or cfg.paths.output_root
-        out_dir.mkdir(parents=True, exist_ok=True)
+        if args.command == "simulate":
+            dets = [Detector(d) for d in args.detectors]
+            run_simulate_archive(
+                args.output_dir,
+                n_epochs=args.epochs,
+                seed=args.seed,
+                glitch_rate=args.glitch_rate,
+                detectors=dets,
+                catalog_path=args.catalog,
+                overwrite=args.overwrite,
+            )
+            return 0
 
-        summaries: list[EnsembleCalibrationSummary] = []
-        by_det_mode: dict[tuple[Detector, GatingMode], EnsembleCalibrationSummary] = {}
-        download_links: dict[str, Path] = {}
-        for det in cfg.detectors:
-            for mode in cfg.gating_modes:
-                summary = load_and_analyze_archive(
-                    cfg,
-                    pulsars,
-                    det,
-                    mode,
-                    skip_invalid_epochs=args.skip_invalid_epochs,
-                )
-                summaries.append(summary)
-                by_det_mode[(det, mode)] = summary
-                _print_summary_banner(summary)
-                tsv_p = export_calibration_tsv(
-                    summary, out_dir / "tables" / f"{det.value}_{mode.value}_table.tsv"
-                )
-                csv_p = export_calibration_csv(
-                    summary, out_dir / "tables" / f"{det.value}_{mode.value}_table.csv"
-                )
-                download_links[f"{det.value} {mode.value} TSV"] = tsv_p
-                download_links[f"{det.value} {mode.value} CSV"] = csv_p
-
-        is_syn = bool(args.synthetic_label or "synthetic" in cfg.run_name.lower())
-        meta = {
-            "pipeline_version": __version__,
-            "run_name": cfg.run_name,
-            "data_provenance": "synthetic archive" if is_syn else "prepared SFT archive",
-            "start_date": cfg.start_date.isoformat(),
-            "end_date": cfg.end_date.isoformat(),
-            "tsft_seconds": cfg.sft.tsft_seconds,
-            "sideband_ddof": cfg.sft.sideband_ddof,
-        }
-        j_path = export_summary_json(summaries, out_dir / "calibration_summary.json", metadata=meta)
-        download_links["Structured JSON Summary"] = j_path
-
-        overview_plots: dict[tuple[str, str], Path] = {}
-        comparison_plots: dict[str, Path] = {}
-        if not args.no_plots:
-            try:
-                from cw_templated.plotting import (
-                    plot_ensemble_summary_suite,
-                    plot_gated_vs_ungated_comparison,
-                )
-
-                fig_dir = out_dir / "figures"
-                for s in summaries:
-                    suite = plot_ensemble_summary_suite(s, fig_dir, is_synthetic=is_syn)
-                    ov_key = (s.detector.value, s.gating_mode.value)
-                    overview_plots[ov_key] = suite["ensemble_overview"]
-                for det in cfg.detectors:
-                    has_both = (
-                        (det, GatingMode.UNGATED) in by_det_mode
-                        and (det, GatingMode.GATED) in by_det_mode
+        if args.command == "audit-archive":
+            cfg = PipelineConfig.from_toml(args.config)
+            pulsars: list[PulsarInjection] = load_pulsar_catalog(args.catalog)
+            pids = [p.pulsar_id for p in pulsars]
+            expected_by_date = (
+                _load_expected_epochs_manifest(args.manifest)
+                if args.manifest is not None
+                else None
+            )
+            audit_mode = (
+                AuditMode.AUTHORITATIVE
+                if expected_by_date is not None
+                else AuditMode.SELF_CONSISTENCY
+            )
+            all_records: list[dict[str, Any]] = []
+            has_issues = False
+            for det in cfg.detectors:
+                for mode in cfg.gating_modes:
+                    recs = audit_archive_directory(
+                        cfg.paths.archive_root,
+                        det,
+                        mode,
+                        cfg.start_date,
+                        cfg.end_date,
+                        pids,
+                        tsft_sec=cfg.sft.tsft_seconds,
+                        expected_epochs_by_date=expected_by_date,
                     )
-                    if has_both:
-                        c_path = fig_dir / f"{det.value}_gated_vs_ungated.png"
-                        plot_gated_vs_ungated_comparison(
-                            by_det_mode[(det, GatingMode.UNGATED)],
-                            by_det_mode[(det, GatingMode.GATED)],
-                            c_path,
-                            is_synthetic=is_syn,
+                    counts = {st.value: 0 for st in DayAuditStatus}
+                    for r in recs:
+                        counts[r.status.value] += 1
+                        bad_states = (
+                            DayAuditStatus.CORRUPT,
+                            DayAuditStatus.PARTIAL,
+                            DayAuditStatus.MISSING,
                         )
-                        comparison_plots[det.value] = c_path
-            except ImportError:
-                pass
+                        if r.status in bad_states:
+                            has_issues = True
+                        all_records.append(
+                            {
+                                "detector": r.detector.value,
+                                "gating_mode": r.gating_mode.value,
+                                "date": r.date.isoformat(),
+                                "audit_mode": r.audit_mode.value,
+                                "status": r.status.value,
+                                "upstream_sft_count": r.upstream_sft_count,
+                                "missing_real_entries": r.missing_real_entries,
+                                "missing_template_entries": r.missing_template_entries,
+                                "extra_entries": r.extra_entries,
+                                "corrupt_shards": r.corrupt_shards,
+                                "incomplete_pulsars": list(r.incomplete_pulsars),
+                            }
+                        )
+                    print(f"[{det.value}_{mode.value}] ({audit_mode.value}) {counts}")
+            if args.json_out is not None:
+                args.json_out.parent.mkdir(parents=True, exist_ok=True)
+                args.json_out.write_text(
+                    json.dumps(all_records, indent=2, allow_nan=False) + "\n", encoding="utf-8"
+                )
+            return 2 if has_issues else 0
 
-        portal = build_html_dashboard(
-            summaries,
-            out_dir,
-            overview_plots=overview_plots,
-            comparison_plots=comparison_plots,
-            download_links=download_links,
-            metadata=meta,
-            is_synthetic=is_syn,
-        )
-        print(f"Archive analysis complete -> {portal}")
-        return 0
+        if args.command == "backfill-archive":
+            cfg = PipelineConfig.from_toml(args.config)
+            pulsars = load_pulsar_catalog(args.catalog)
+            backend: TemplateBackend
+            if args.backend == "lalsuite":
+                if cfg.paths.earth_ephemeris is None or cfg.paths.sun_ephemeris is None:
+                    print(
+                        "Error: --backend lalsuite requires earth_ephemeris and "
+                        "sun_ephemeris in config.",
+                        file=sys.stderr,
+                    )
+                    return 2
+                backend = LALPulsarTemplateBackend(
+                    cfg.paths.earth_ephemeris, cfg.paths.sun_ephemeris
+                )
+            else:
+                if (
+                    cfg.provenance is not DataProvenance.SYNTHETIC
+                    and not args.allow_analytic_backfill
+                ):
+                    print(
+                        "Error: refusing --backend analytic on non-synthetic config "
+                        f"(provenance={cfg.provenance.value!r}). Use --backend lalsuite for "
+                        "observational archives, set provenance = \"synthetic\" in [run], or "
+                        "pass --allow-analytic-backfill explicitly.",
+                        file=sys.stderr,
+                    )
+                    return 2
+                backend = AnalyticCWSimulatorBackend(oversample_factor=4)
 
-    if args.command == "report":
-        portal = _render_report_from_summary_json(args.summary_json, args.output_dir)
-        print(f"Regenerated report -> {portal}")
-        return 0
+            total_added = 0
+            for det in cfg.detectors:
+                for mode in cfg.gating_modes:
+                    added = backfill_missing_templates_from_real_shards(
+                        cfg.paths.archive_root,
+                        det,
+                        mode,
+                        cfg.start_date,
+                        cfg.end_date,
+                        pulsars,
+                        backend,
+                        tsft_sec=cfg.sft.tsft_seconds,
+                        narrowband_hz=cfg.sft.narrowband_hz,
+                        fsync=args.fsync,
+                        provenance=cfg.provenance,
+                        overwrite_conflicts=args.overwrite_conflicts,
+                    )
+                    total_added += added
+                    print(f"[{det.value}_{mode.value}] backfilled {added} shard entries")
+            print(f"Total entries added: {total_added}")
+            return 0
 
-    if args.command == "benchmark":
-        res = run_benchmark_suite(
-            quick=args.quick,
-            seed=args.seed,
-            output_dir=args.output_dir,
-            render_plots=not args.no_plots,
-        )
-        print(format_benchmark_markdown(res))
-        return 0
+        if args.command == "analyze":
+            cfg = PipelineConfig.from_toml(args.config)
+            pulsars = load_pulsar_catalog(args.catalog)
+            out_dir: Path = args.output_dir or cfg.paths.output_root
+            out_dir.mkdir(parents=True, exist_ok=True)
+
+            resolved_prov = (
+                DataProvenance.SYNTHETIC if args.synthetic_label else cfg.provenance
+            )
+            is_syn = resolved_prov is DataProvenance.SYNTHETIC
+
+            summaries: list[EnsembleCalibrationSummary] = []
+            by_det_mode: dict[tuple[Detector, GatingMode], EnsembleCalibrationSummary] = {}
+            download_links: dict[str, Path] = {}
+            for det in cfg.detectors:
+                for mode in cfg.gating_modes:
+                    summary = load_and_analyze_archive(
+                        cfg,
+                        pulsars,
+                        det,
+                        mode,
+                        skip_invalid_epochs=args.skip_invalid_epochs,
+                        strict=not args.permissive,
+                        require_segments=args.require_segments,
+                    )
+                    if summary.provenance is not resolved_prov:
+                        summary = EnsembleCalibrationSummary.from_results(
+                            summary.detector,
+                            summary.gating_mode,
+                            summary.results,
+                            provenance=resolved_prov,
+                        )
+                    summaries.append(summary)
+                    by_det_mode[(det, mode)] = summary
+                    _print_summary_banner(summary)
+                    tsv_p = export_calibration_tsv(
+                        summary, out_dir / "tables" / f"{det.value}_{mode.value}_table.tsv"
+                    )
+                    csv_p = export_calibration_csv(
+                        summary, out_dir / "tables" / f"{det.value}_{mode.value}_table.csv"
+                    )
+                    download_links[f"{det.value} {mode.value} TSV"] = tsv_p
+                    download_links[f"{det.value} {mode.value} CSV"] = csv_p
+
+            meta = {
+                "pipeline_version": __version__,
+                "run_name": cfg.run_name,
+                "provenance": resolved_prov.value,
+                "data_provenance": (
+                    "synthetic archive"
+                    if resolved_prov is DataProvenance.SYNTHETIC
+                    else (
+                        "observational SFT archive"
+                        if resolved_prov is DataProvenance.OBSERVATIONAL
+                        else "unspecified SFT archive"
+                    )
+                ),
+                "start_date": cfg.start_date.isoformat(),
+                "end_date": cfg.end_date.isoformat(),
+                "tsft_seconds": cfg.sft.tsft_seconds,
+                "sideband_ddof": cfg.sft.sideband_ddof,
+            }
+            j_path = export_summary_json(
+                summaries,
+                out_dir / "calibration_summary.json",
+                metadata=meta,
+            )
+            download_links["Structured JSON Summary"] = j_path
+
+            overview_plots: dict[tuple[str, str], Path] = {}
+            comparison_plots: dict[str, Path] = {}
+            if not args.no_plots:
+                try:
+                    from cw_templated.plotting import (
+                        plot_ensemble_summary_suite,
+                        plot_gated_vs_ungated_comparison,
+                    )
+
+                    fig_dir = out_dir / "figures"
+                    for s in summaries:
+                        suite = plot_ensemble_summary_suite(s, fig_dir, is_synthetic=is_syn)
+                        ov_key = (s.detector.value, s.gating_mode.value)
+                        overview_plots[ov_key] = suite["ensemble_overview"]
+                    for det in cfg.detectors:
+                        has_both = (
+                            (det, GatingMode.UNGATED) in by_det_mode
+                            and (det, GatingMode.GATED) in by_det_mode
+                        )
+                        if has_both:
+                            c_path = fig_dir / f"{det.value}_gated_vs_ungated.png"
+                            plot_gated_vs_ungated_comparison(
+                                by_det_mode[(det, GatingMode.UNGATED)],
+                                by_det_mode[(det, GatingMode.GATED)],
+                                c_path,
+                                is_synthetic=is_syn,
+                            )
+                            comparison_plots[det.value] = c_path
+                except ImportError:
+                    pass
+
+            portal = build_html_dashboard(
+                summaries,
+                out_dir,
+                overview_plots=overview_plots,
+                comparison_plots=comparison_plots,
+                download_links=download_links,
+                metadata=meta,
+                provenance=resolved_prov,
+            )
+            print(f"Archive analysis complete -> {portal}")
+            return 0
+
+        if args.command == "report":
+            portal = render_report_from_summary_json(args.summary_json, args.output_dir)
+            print(f"Regenerated report -> {portal}")
+            return 0
+
+        if args.command == "benchmark":
+            res = run_benchmark_suite(
+                quick=args.quick,
+                seed=args.seed,
+                output_dir=args.output_dir,
+                render_plots=not args.no_plots,
+            )
+            print(format_benchmark_markdown(res))
+            return 0
+
+    except (ValueError, FileNotFoundError, FileExistsError, json.JSONDecodeError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
 
     return 1
 

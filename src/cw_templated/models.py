@@ -2,12 +2,14 @@
 Immutable domain models for the Continuous-Wave Templated Verification Pipeline.
 
 Defines strongly typed value objects (`@dataclass(frozen=True, slots=True)`) representing
-interferometer geometry, isolated/binary pulsar injection parameters, narrowband SFT
-spectral slices, cumulative matched-filter time series, and ensemble calibration metrics.
+interferometer geometry, explicit data provenance, isolated/binary pulsar injection
+parameters, read-only narrowband SFT spectral slices, cumulative matched-filter time
+series with epoch accounting, and ensemble calibration metrics.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -25,6 +27,8 @@ LOW_SNR_WARNING_THRESHOLD = 3.0
 
 def wrap_phase_rad(angle_rad: float) -> float:
     """Wrap an angle in radians onto the principal interval `(-pi, pi]`."""
+    if not math.isfinite(angle_rad):
+        return math.nan
     wrapped = (angle_rad + math.pi) % (2.0 * math.pi) - math.pi
     if wrapped <= -math.pi:
         return math.pi
@@ -36,8 +40,23 @@ def _require_finite(name: str, value: float) -> None:
         raise ValueError(f"{name} must be finite, got {value}")
 
 
+def _freeze_array(arr: NDArray[Any]) -> NDArray[Any]:
+    """Return a read-only NumPy array (copying if writable to enforce immutability)."""
+    out = np.array(arr, copy=True) if arr.flags.writeable else arr
+    out.setflags(write=False)
+    return out
+
+
+class DataProvenance(str, Enum):
+    """Explicit scientific data provenance classification carried across outputs."""
+
+    SYNTHETIC = "synthetic"
+    OBSERVATIONAL = "observational"
+    UNKNOWN = "unknown"
+
+
 class Detector(str, Enum):
-    """Supported gravitational-wave laser interferometers with public WGS84 geometry."""
+    """Supported gravitational-wave laser interferometers with public LAL/WGS84 geometry."""
 
     H1 = "H1"
     L1 = "L1"
@@ -55,17 +74,89 @@ class Detector(str, Enum):
     @property
     def latitude_rad(self) -> float:
         """Geodetic latitude of the interferometer beam-splitter vertex [radians]."""
-        return math.radians(46.45514666) if self is Detector.H1 else math.radians(30.56289433)
+        return (
+            math.radians(46.45514666665509)
+            if self is Detector.H1
+            else math.radians(30.562894333574896)
+        )
 
     @property
     def longitude_rad(self) -> float:
         """Geodetic longitude of the interferometer vertex [radians, East positive]."""
-        return math.radians(-119.40765714) if self is Detector.H1 else math.radians(-90.77424039)
+        return (
+            math.radians(-119.40765713911102)
+            if self is Detector.H1
+            else math.radians(-90.77424038872107)
+        )
 
     @property
     def x_arm_azimuth_rad(self) -> float:
         """Orientation of the X-arm measured counter-clockwise from East [radians]."""
-        return math.radians(125.9994) if self is Detector.H1 else math.radians(197.7165)
+        deg = 125.99940358761 if self is Detector.H1 else 197.71649915577
+        return math.radians(deg)
+
+    @property
+    def x_arm_azimuth_east_of_north_rad(self) -> float:
+        """LAL convention X-arm azimuth measured clockwise (East) from North [radians]."""
+        return (
+            math.radians(324.00059641239)
+            if self is Detector.H1
+            else math.radians(252.28350084422942)
+        )
+
+    @property
+    def y_arm_azimuth_east_of_north_rad(self) -> float:
+        """LAL convention Y-arm azimuth measured clockwise (East) from North [radians]."""
+        return (
+            math.radians(234.00058707772268)
+            if self is Detector.H1
+            else math.radians(162.2835051699404)
+        )
+
+    @property
+    def x_arm_altitude_rad(self) -> float:
+        """X-arm local tilt altitude above horizontal [radians] (LIGO-T980044 / LAL)."""
+        return -0.0006195000023581088 if self is Detector.H1 else -0.00031209998996928334
+
+    @property
+    def y_arm_altitude_rad(self) -> float:
+        """Y-arm local tilt altitude above horizontal [radians] (LIGO-T980044 / LAL)."""
+        return 1.249999968422344e-05 if self is Detector.H1 else -0.000610699993558228
+
+    @property
+    def response_tensor(self) -> NDArray[np.float64]:
+        """3x3 symmetric ECEF detector tensor `D = 0.5 * (u_x u_x^T - u_y u_y^T)`."""
+        lat = self.latitude_rad
+        lon = self.longitude_rad
+        e_east = np.array([-math.sin(lon), math.cos(lon), 0.0], dtype=np.float64)
+        e_north = np.array(
+            [
+                -math.sin(lat) * math.cos(lon),
+                -math.sin(lat) * math.sin(lon),
+                math.cos(lat),
+            ],
+            dtype=np.float64,
+        )
+        e_up = np.array(
+            [
+                math.cos(lat) * math.cos(lon),
+                math.cos(lat) * math.sin(lon),
+                math.sin(lat),
+            ],
+            dtype=np.float64,
+        )
+
+        def _arm(az: float, alt: float) -> NDArray[np.float64]:
+            return (
+                math.cos(alt) * (math.sin(az) * e_east + math.cos(az) * e_north)
+                + math.sin(alt) * e_up
+            )
+
+        ux = _arm(self.x_arm_azimuth_east_of_north_rad, self.x_arm_altitude_rad)
+        uy = _arm(self.y_arm_azimuth_east_of_north_rad, self.y_arm_altitude_rad)
+        tensor = np.asarray(0.5 * (np.outer(ux, ux) - np.outer(uy, uy)), dtype=np.float64)
+        tensor.setflags(write=False)
+        return tensor
 
 
 class GatingMode(str, Enum):
@@ -80,9 +171,12 @@ class OrbitalParameters:
     """
     Keplerian binary orbital parameters governing Rømer Doppler phase modulation.
 
-    Follows standard LALSuite / pulsar-timing convention where `t_asc_gps` corresponds to
-    `orbitTp` (epoch of periapsis passage, reducing to ascending node for `eccentricity = 0`
-    and `argp_rad = 0`).
+    Physical Reference Epoch Convention
+    -----------------------------------
+    `t_asc_gps` stores the LALSuite `orbitTp` parameter — the GPS epoch of periapsis
+    passage (`M(t_asc_gps) = 0`), which coincides with the ascending-node passage time
+    for circular orbits with `eccentricity = 0` and `argp_rad = 0`. The field name
+    `t_asc_gps` is retained for backward API compatibility with v1.0/v1.1.0.
     """
 
     period_sec: float
@@ -104,6 +198,11 @@ class OrbitalParameters:
         if not (0.0 <= self.eccentricity < 1.0):
             raise ValueError(f"Eccentricity must be in [0, 1), got {self.eccentricity}")
 
+    @property
+    def t_peri_gps(self) -> float:
+        """Explicit physical alias for periapsis passage epoch `orbitTp` [GPS s]."""
+        return self.t_asc_gps
+
     def to_dict(self) -> dict[str, float]:
         """Serialize orbital parameters to a JSON-compatible dictionary."""
         return {
@@ -121,7 +220,8 @@ class PulsarInjection:
     Coherent continuous-wave pulsar signal specification.
 
     Supports parameterization via either polarization amplitudes `(a_plus, a_cross)` or
-    physical strain `(h0, cosi)`, automatically enforcing `|a_cross| <= a_plus`.
+    physical strain `(h0, cosi)`, automatically enforcing `|a_cross| <= a_plus` and
+    physical declination `delta_rad in [-pi/2, pi/2]`.
     """
 
     pulsar_id: int
@@ -137,6 +237,11 @@ class PulsarInjection:
     orbital: OrbitalParameters | None = None
 
     def __post_init__(self) -> None:
+        if isinstance(self.pulsar_id, bool) or not isinstance(self.pulsar_id, int):
+            raise ValueError(f"pulsar_id must be an integer, got {self.pulsar_id!r}")
+        if self.pulsar_id < 0:
+            raise ValueError(f"pulsar_id must be >= 0, got {self.pulsar_id}")
+
         for field_name, val in (
             ("f0_hz", self.f0_hz),
             ("f1dot_hz_per_s", self.f1dot_hz_per_s),
@@ -152,10 +257,12 @@ class PulsarInjection:
 
         if self.f0_hz <= 0.0:
             raise ValueError(f"Spin-wave frequency f0_hz must be > 0, got {self.f0_hz}")
-        if self.a_plus <= 0.0:
+        if not (-0.5 * math.pi - 1e-12 <= self.delta_rad <= 0.5 * math.pi + 1e-12):
             raise ValueError(
-                f"Plus polarization amplitude a_plus must be > 0, got {self.a_plus}"
+                f"Declination delta_rad must lie in [-pi/2, pi/2], got {self.delta_rad}"
             )
+        if self.a_plus <= 0.0:
+            raise ValueError(f"Plus polarization amplitude a_plus must be > 0, got {self.a_plus}")
         # Allow 1e-12 relative tolerance for IEEE-754 rounding when cosi == +/-1.0
         if abs(self.a_cross) > self.a_plus * (1.0 + 1e-12):
             raise ValueError(
@@ -210,14 +317,37 @@ class PulsarInjection:
     ) -> PulsarInjection:
         """Parse standard LALSuite-style injection parameter key-value mappings."""
         orbital: OrbitalParameters | None = None
-        if "orbitasini" in params and float(params["orbitasini"]) > 0.0:
-            period = float(params.get("orbitPeriod", 86400.0))
+        has_binary_keys = any(
+            k in params for k in ("orbitasini", "orbitPeriod", "orbitTp", "orbitTasc", "orbitEcc")
+        )
+        asini_val = float(params["orbitasini"]) if "orbitasini" in params else 0.0
+        if asini_val < 0.0:
+            raise ValueError(f"orbitasini must be >= 0, got {asini_val}")
+        if asini_val > 0.0:
+            if "orbitPeriod" not in params:
+                raise KeyError(
+                    f"Binary pulsar {pulsar_id} specifies orbitasini={asini_val} "
+                    "but is missing required parameter 'orbitPeriod'."
+                )
+            if "orbitTp" in params:
+                t_orb = float(params["orbitTp"])
+            elif "orbitTasc" in params:
+                t_orb = float(params["orbitTasc"])
+            else:
+                raise KeyError(
+                    f"Binary pulsar {pulsar_id} specifies orbitasini={asini_val} "
+                    "but is missing required orbital epoch ('orbitTp' or 'orbitTasc')."
+                )
             orbital = OrbitalParameters(
-                period_sec=period,
-                asini_sec=float(params["orbitasini"]),
-                t_asc_gps=float(params.get("orbitTp", params.get("refTime", 0.0))),
+                period_sec=float(params["orbitPeriod"]),
+                asini_sec=asini_val,
+                t_asc_gps=t_orb,
                 eccentricity=float(params.get("orbitEcc", 0.0)),
                 argp_rad=float(params.get("orbitArgp", 0.0)),
+            )
+        elif has_binary_keys and "orbitasini" not in params:
+            raise KeyError(
+                f"Pulsar {pulsar_id} defines orbital keys without required 'orbitasini'."
             )
 
         if "aPlus" in params and "aCross" in params:
@@ -250,6 +380,11 @@ class PulsarInjection:
             )
         raise KeyError("Parameter mapping must define either (aPlus, aCross) or (h0, cosi).")
 
+    def parameter_fingerprint(self) -> str:
+        """Return a deterministic SHA-256 hex digest of physical pulsar parameters."""
+        canonical = json.dumps(self.to_dict(), sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+
     def to_dict(self) -> dict[str, Any]:
         """Serialize pulsar injection specification to a JSON-compatible dictionary."""
         return {
@@ -272,6 +407,8 @@ class PulsarInjection:
     def from_dict(cls, data: Mapping[str, Any]) -> PulsarInjection:
         """Deserialize a `PulsarInjection` from a JSON-compatible dictionary."""
         orb_raw = data.get("orbital")
+        if orb_raw is not None and not isinstance(orb_raw, Mapping):
+            raise ValueError(f"orbital field must be a mapping or null, got {type(orb_raw)}")
         orbital = (
             OrbitalParameters(
                 period_sec=float(orb_raw["period_sec"]),
@@ -335,19 +472,29 @@ class PulsarInjection:
         return self.f0_hz + self.f1dot_hz_per_s * (gps_time - self.ref_time_gps)
 
 
+def _check_unique_pulsar_ids(pulsars: Sequence[PulsarInjection]) -> list[PulsarInjection]:
+    seen: set[int] = set()
+    for p in pulsars:
+        if p.pulsar_id in seen:
+            raise ValueError(f"Duplicate pulsar_id {p.pulsar_id} detected in catalog.")
+        seen.add(p.pulsar_id)
+    return sorted(pulsars, key=lambda x: x.pulsar_id)
+
+
 def save_pulsar_catalog_json(pulsars: Sequence[PulsarInjection], path: str | Path) -> Path:
-    """Write a pulsar injection catalog to a portable JSON file."""
+    """Write a pulsar injection catalog (rejecting duplicate IDs) to a portable JSON file."""
+    ordered = _check_unique_pulsar_ids(pulsars)
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    payload = {"pulsars": [p.to_dict() for p in sorted(pulsars, key=lambda x: x.pulsar_id)]}
-    out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    payload = {"pulsars": [p.to_dict() for p in ordered]}
+    out.write_text(json.dumps(payload, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     return out
 
 
 def load_pulsar_catalog(path: str | Path) -> list[PulsarInjection]:
     """
     Load a pulsar catalog from either a JSON file (`{"pulsars": [...]}` or `[...]`)
-    or a directory of LALSuite-style key=value `.cfg` files.
+    or a directory of LALSuite-style key=value `.cfg` files, enforcing unique pulsar IDs.
     """
     src = Path(path)
     if src.is_dir():
@@ -369,18 +516,18 @@ def load_pulsar_catalog(path: str | Path) -> list[PulsarInjection]:
                 key, val = compact.split("=", 1)
                 params[key] = float(val)
             pulsars.append(PulsarInjection.from_parameter_mapping(pid, params))
-        return sorted(pulsars, key=lambda p: p.pulsar_id)
+        return _check_unique_pulsar_ids(pulsars)
 
     raw = json.loads(src.read_text(encoding="utf-8"))
     entries = raw["pulsars"] if isinstance(raw, Mapping) and "pulsars" in raw else raw
     if not isinstance(entries, list):
         raise ValueError(f"Expected JSON list or {{'pulsars': [...]}} in {src}")
-    return sorted((PulsarInjection.from_dict(item) for item in entries), key=lambda p: p.pulsar_id)
+    return _check_unique_pulsar_ids([PulsarInjection.from_dict(item) for item in entries])
 
 
 @dataclass(frozen=True, slots=True)
 class SFTBandSlice:
-    """Narrowband Short Fourier Transform (SFT) slice centered on a pulsar's signal track."""
+    """Immutable narrowband Short Fourier Transform (SFT) slice centered on a signal track."""
 
     gps_epoch: int
     tsft_sec: float
@@ -389,6 +536,8 @@ class SFTBandSlice:
     fourier_data: NDArray[np.complex128]
 
     def __post_init__(self) -> None:
+        if isinstance(self.gps_epoch, bool) or not isinstance(self.gps_epoch, int):
+            raise ValueError(f"gps_epoch must be an integer, got {self.gps_epoch!r}")
         if not math.isfinite(self.tsft_sec) or self.tsft_sec <= 0.0:
             raise ValueError(f"tsft_sec must be finite and > 0, got {self.tsft_sec}")
         if (
@@ -397,9 +546,7 @@ class SFTBandSlice:
             or self.fourier_data.ndim != 1
         ):
             raise ValueError("SFTBandSlice arrays must all be 1D.")
-        if not (
-            self.bin_indices.size == self.frequencies_hz.size == self.fourier_data.size
-        ):
+        if not (self.bin_indices.size == self.frequencies_hz.size == self.fourier_data.size):
             raise ValueError(
                 "SFTBandSlice array lengths must match: "
                 f"bins={self.bin_indices.size}, freqs={self.frequencies_hz.size}, "
@@ -407,6 +554,17 @@ class SFTBandSlice:
             )
         if self.fourier_data.size == 0:
             raise ValueError("SFTBandSlice must contain at least one frequency bin.")
+
+        # Enforce read-only immutability on internal NumPy buffers
+        object.__setattr__(
+            self, "bin_indices", _freeze_array(np.asarray(self.bin_indices, dtype=np.int64))
+        )
+        object.__setattr__(
+            self, "frequencies_hz", _freeze_array(np.asarray(self.frequencies_hz, dtype=np.float64))
+        )
+        object.__setattr__(
+            self, "fourier_data", _freeze_array(np.asarray(self.fourier_data, dtype=np.complex128))
+        )
 
     @property
     def delta_f_hz(self) -> float:
@@ -432,20 +590,34 @@ class SFTBandSlice:
         cls, gps_epoch: int, arr: NDArray[np.float64], tsft_sec: float = 1800.0
     ) -> SFTBandSlice:
         """Deserialize from a `(N, 4)` matrix `[bin_idx, freq_hz, Re(X), Im(X)]`."""
-        if arr.ndim != 2 or arr.shape[1] != 4:
-            raise ValueError(f"Expected (N, 4) SFT array, got shape {arr.shape}")
+        arr_f = np.asarray(arr, dtype=np.float64)
+        if arr_f.ndim != 2 or arr_f.shape[1] != 4:
+            raise ValueError(f"Expected (N, 4) SFT array, got shape {arr_f.shape}")
+        if arr_f.shape[0] == 0:
+            raise ValueError("SFT four-column array must contain at least one row.")
+        raw_bins = arr_f[:, 0]
+        if not np.all(np.isfinite(raw_bins)):
+            raise ValueError(f"Epoch {gps_epoch}: bin index column contains non-finite values.")
+        rounded_bins = np.rint(raw_bins)
+        if np.any(np.abs(raw_bins - rounded_bins) > 1e-9):
+            raise ValueError(
+                f"Epoch {gps_epoch}: bin index column contains non-integral values "
+                "(refusing silent rounding)."
+            )
+        if np.any(rounded_bins < 0):
+            raise ValueError(f"Epoch {gps_epoch}: bin index column contains negative DFT bins.")
         return cls(
             gps_epoch=int(gps_epoch),
             tsft_sec=float(tsft_sec),
-            bin_indices=np.rint(arr[:, 0]).astype(np.int64),
-            frequencies_hz=arr[:, 1].astype(np.float64, copy=True),
-            fourier_data=(arr[:, 2] + 1j * arr[:, 3]).astype(np.complex128),
+            bin_indices=rounded_bins.astype(np.int64),
+            frequencies_hz=arr_f[:, 1].astype(np.float64, copy=True),
+            fourier_data=(arr_f[:, 2] + 1j * arr_f[:, 3]).astype(np.complex128),
         )
 
 
 @dataclass(frozen=True, slots=True)
 class PulsarRecoverySeries:
-    """Cumulative coherent matched-filter recovery time series for a single pulsar."""
+    """Immutable cumulative coherent matched-filter recovery time series for one pulsar."""
 
     pulsar: PulsarInjection
     detector: Detector
@@ -471,11 +643,66 @@ class PulsarRecoverySeries:
     valid_sideband_counts: NDArray[np.int64] | None = None
     captured_power_fractions: NDArray[np.float64] | None = None
     skipped_epochs: tuple[int, ...] = ()
+    n_real_epochs: int | None = None
+    n_template_epochs: int | None = None
+    n_common_epochs: int | None = None
+    n_missing_real_epochs: int = 0
+    n_missing_template_epochs: int = 0
+    n_segment_excluded_epochs: int = 0
+
+    def __post_init__(self) -> None:
+        arr_fields = (
+            "gps_epochs",
+            "h0_cos_epoch",
+            "sigma_h0_cos_epoch",
+            "h0_sin_epoch",
+            "sigma_h0_sin_epoch",
+            "h0_cos_cum",
+            "sigma_h0_cos_cum",
+            "h0_sin_cum",
+            "sigma_h0_sin_cum",
+            "h0_epoch",
+            "sigma_h0_epoch",
+            "h0_cum",
+            "sigma_h0_cum",
+            "phase_rad_cum",
+            "sigma_phase_rad_cum",
+            "snr_cum",
+            "expected_snr_cum",
+        )
+        n_expected = int(self.gps_epochs.size)
+        if n_expected == 0:
+            raise ValueError("PulsarRecoverySeries must contain at least one analyzed epoch.")
+        for fname in arr_fields:
+            arr = getattr(self, fname)
+            if arr.ndim != 1 or arr.size != n_expected:
+                raise ValueError(
+                    f"Field '{fname}' shape {arr.shape} does not match gps_epochs ({n_expected},)."
+                )
+            object.__setattr__(self, fname, _freeze_array(arr))
+        for opt_name in ("support_widths", "valid_sideband_counts", "captured_power_fractions"):
+            opt_arr = getattr(self, opt_name)
+            if opt_arr is not None:
+                if opt_arr.ndim != 1 or opt_arr.size != n_expected:
+                    raise ValueError(
+                        f"Optional field '{opt_name}' shape {opt_arr.shape} "
+                        f"does not match gps_epochs ({n_expected},)."
+                    )
+                object.__setattr__(self, opt_name, _freeze_array(opt_arr))
 
     @property
     def n_sfts(self) -> int:
         """Total number of valid science SFT epochs coherently integrated."""
         return int(self.gps_epochs.size)
+
+    @property
+    def is_complete_epoch_match(self) -> bool:
+        """True if every real & template epoch overlapped with zero invalid skips."""
+        return (
+            self.n_missing_real_epochs == 0
+            and self.n_missing_template_epochs == 0
+            and len(self.skipped_epochs) == 0
+        )
 
     @property
     def final_h0(self) -> float:
@@ -489,13 +716,22 @@ class PulsarRecoverySeries:
 
     @property
     def final_phase_rad(self) -> float:
-        """Full-run recovered phase residual `atan2(h0_sin, h0_cos)` [radians]."""
+        """Full-run recovered phase residual `atan2(h0_sin, h0_cos)` [rad], or NaN if undefined."""
         return float(self.phase_rad_cum[-1])
 
     @property
     def final_sigma_phase_rad(self) -> float:
-        """1-sigma uncertainty on `final_phase_rad` [radians]."""
+        """1-sigma uncertainty on `final_phase_rad` [rad], or NaN if phase is undefined."""
         return float(self.sigma_phase_rad_cum[-1])
+
+    @property
+    def phase_defined(self) -> bool:
+        """True when final recovered phase and its uncertainty are finite and identifiable."""
+        return (
+            math.isfinite(self.final_phase_rad)
+            and math.isfinite(self.final_sigma_phase_rad)
+            and self.final_sigma_phase_rad > 0.0
+        )
 
     @property
     def final_snr(self) -> float:
@@ -510,11 +746,14 @@ class PulsarRecoverySeries:
     @property
     def low_snr_regime(self) -> bool:
         """
-        True when SNR < 3.0, indicating Ricean positive bias on `h0 = hypot(cos, sin)`
-        and potential breakdown of first-order linearized phase uncertainty propagation.
+        True when SNR < 3.0 (or phase is undefined), indicating Ricean positive bias on
+        `h0 = hypot(cos, sin)` and breakdown of linearized phase uncertainty propagation.
         """
         return (
-            self.final_expected_snr < LOW_SNR_WARNING_THRESHOLD
+            not self.phase_defined
+            or not math.isfinite(self.final_snr)
+            or not math.isfinite(self.final_expected_snr)
+            or self.final_expected_snr < LOW_SNR_WARNING_THRESHOLD
             or self.final_snr < LOW_SNR_WARNING_THRESHOLD
         )
 
@@ -530,12 +769,16 @@ class PulsarRecoverySeries:
 
     @property
     def time_offset_us(self) -> float:
-        """Equivalent interferometer timing offset `dt = dphi / (2 * pi * f0)` [microseconds]."""
+        """Equivalent interferometer timing offset `dphi / (2 * pi * f0)` [us] (NaN if undef)."""
+        if not self.phase_defined:
+            return math.nan
         return (self.final_phase_rad / (2.0 * math.pi * self.pulsar.f0_hz)) * 1e6
 
     @property
     def sigma_time_offset_us(self) -> float:
-        """1-sigma uncertainty on `time_offset_us` [microseconds]."""
+        """1-sigma uncertainty on `time_offset_us` [us] (NaN if phase is undefined)."""
+        if not self.phase_defined:
+            return math.nan
         return (self.final_sigma_phase_rad / (2.0 * math.pi * self.pulsar.f0_hz)) * 1e6
 
     @property
@@ -562,8 +805,13 @@ class EnsembleCalibrationSummary:
     sigma_weighted_time_offset_us: float
     reduced_chi2_amplitude: float
     reduced_chi2_phase: float
-    reduced_chi2_amplitude_about_mean: float = 0.0
-    reduced_chi2_timing_about_mean: float = 0.0
+    reduced_chi2_amplitude_about_mean: float = math.nan
+    reduced_chi2_timing_about_mean: float = math.nan
+    included_amplitude_pulsar_ids: tuple[int, ...] = ()
+    included_timing_pulsar_ids: tuple[int, ...] = ()
+    excluded_timing_pulsar_ids: tuple[int, ...] = ()
+    low_snr_pulsar_ids: tuple[int, ...] = ()
+    provenance: DataProvenance = DataProvenance.UNKNOWN
 
     @classmethod
     def from_results(
@@ -571,44 +819,86 @@ class EnsembleCalibrationSummary:
         detector: Detector,
         gating_mode: GatingMode,
         results: Sequence[PulsarRecoverySeries],
+        *,
+        provenance: DataProvenance = DataProvenance.UNKNOWN,
     ) -> EnsembleCalibrationSummary:
-        """Combine per-pulsar estimates via minimum-variance inverse-variance weighting."""
+        """
+        Combine per-pulsar estimates via inverse-variance weighting.
+
+        Enforces unique pulsar IDs, consistent `(detector, gating_mode)`, explicit
+        exclusion of pulsars with undefined phase from timing/phase averages, and
+        undefined (`NaN`) fitted-mean reduced chi-squared when degrees of freedom <= 0.
+        """
         if not results:
             raise ValueError("Cannot compute EnsembleCalibrationSummary from empty results.")
+
+        seen_ids: set[int] = set()
+        for r in results:
+            if r.detector is not detector or r.gating_mode is not gating_mode:
+                raise ValueError(
+                    f"Result for pulsar {r.pulsar.pulsar_id} has "
+                    f"({r.detector.value}, {r.gating_mode.value}) != "
+                    f"({detector.value}, {gating_mode.value})."
+                )
+            if r.pulsar.pulsar_id in seen_ids:
+                raise ValueError(f"Duplicate pulsar_id {r.pulsar.pulsar_id} in ensemble results.")
+            seen_ids.add(r.pulsar.pulsar_id)
+
         ordered = tuple(sorted(results, key=lambda r: r.pulsar.pulsar_id))
 
-        # Ensemble amplitude calibration bias: sum(fd_i / sig_i^2) / sum(1 / sig_i^2)
-        fd = np.array([r.fractional_h0_diff for r in ordered], dtype=np.float64)
-        fd_sig = np.array([r.sigma_fractional_h0_diff for r in ordered], dtype=np.float64)
-        if not (np.all(np.isfinite(fd)) and np.all(np.isfinite(fd_sig)) and np.all(fd_sig > 0.0)):
-            raise ValueError("Non-finite or non-positive fractional amplitude uncertainties.")
-        fd_weights = 1.0 / np.square(fd_sig)
-        w_fd = float(np.sum(fd * fd_weights) / np.sum(fd_weights))
-        sig_w_fd = float(np.sqrt(1.0 / np.sum(fd_weights)))
+        # Amplitude calibration bias across all pulsars with finite positive sigma_h0
+        amp_items = [
+            r
+            for r in ordered
+            if math.isfinite(r.fractional_h0_diff)
+            and math.isfinite(r.sigma_fractional_h0_diff)
+            and r.sigma_fractional_h0_diff > 0.0
+        ]
+        if not amp_items:
+            raise ValueError("No pulsars have finite positive amplitude uncertainties.")
 
-        # Ensemble timing calibration bias [microseconds]
-        to = np.array([r.time_offset_us for r in ordered], dtype=np.float64)
-        to_sig = np.array([r.sigma_time_offset_us for r in ordered], dtype=np.float64)
-        if not (np.all(np.isfinite(to)) and np.all(np.isfinite(to_sig)) and np.all(to_sig > 0.0)):
-            raise ValueError("Non-finite or non-positive timing uncertainties.")
-        to_weights = 1.0 / np.square(to_sig)
-        w_to = float(np.sum(to * to_weights) / np.sum(to_weights))
-        sig_w_to = float(np.sqrt(1.0 / np.sum(to_weights)))
+        fd = np.array([r.fractional_h0_diff for r in amp_items], dtype=np.float64)
+        fd_sig = np.array([r.sigma_fractional_h0_diff for r in amp_items], dtype=np.float64)
+        fd_scale = float(np.median(fd_sig))
+        fd_norm_w = np.square(fd_scale / fd_sig)
+        w_fd = float(np.sum(fd * fd_norm_w) / np.sum(fd_norm_w))
+        sig_w_fd = float(fd_scale / math.sqrt(float(np.sum(fd_norm_w))))
 
-        # Reduced chi-squared against zero-bias null hypothesis (dof = N)
-        n_pulsars = len(ordered)
-        chi2_amp = float(np.sum(np.square(fd / fd_sig)) / n_pulsars)
-        phases = np.array([r.final_phase_rad for r in ordered], dtype=np.float64)
-        phase_sigs = np.array([r.final_sigma_phase_rad for r in ordered], dtype=np.float64)
-        chi2_phase = float(np.sum(np.square(phases / phase_sigs)) / n_pulsars)
+        n_amp = len(amp_items)
+        chi2_amp = float(np.sum(np.square(fd / fd_sig)) / n_amp)
+        chi2_amp_mean = (
+            float(np.sum(np.square((fd - w_fd) / fd_sig)) / (n_amp - 1))
+            if n_amp > 1
+            else math.nan
+        )
 
-        # Internal consistency reduced chi-squared about fitted weighted means (dof = N - 1)
-        if n_pulsars > 1:
-            chi2_amp_mean = float(np.sum(np.square((fd - w_fd) / fd_sig)) / (n_pulsars - 1))
-            chi2_to_mean = float(np.sum(np.square((to - w_to) / to_sig)) / (n_pulsars - 1))
+        # Timing & phase calibration bias across pulsars with identifiable phase only
+        timing_items = [r for r in ordered if r.phase_defined]
+        excluded_timing = tuple(r.pulsar.pulsar_id for r in ordered if not r.phase_defined)
+        low_snr_ids = tuple(r.pulsar.pulsar_id for r in ordered if r.low_snr_regime)
+
+        if timing_items:
+            to = np.array([r.time_offset_us for r in timing_items], dtype=np.float64)
+            to_sig = np.array([r.sigma_time_offset_us for r in timing_items], dtype=np.float64)
+            to_scale = float(np.median(to_sig))
+            to_norm_w = np.square(to_scale / to_sig)
+            w_to = float(np.sum(to * to_norm_w) / np.sum(to_norm_w))
+            sig_w_to = float(to_scale / math.sqrt(float(np.sum(to_norm_w))))
+
+            phases = np.array([r.final_phase_rad for r in timing_items], dtype=np.float64)
+            phase_sigs = np.array([r.final_sigma_phase_rad for r in timing_items], dtype=np.float64)
+            n_timing = len(timing_items)
+            chi2_phase = float(np.sum(np.square(phases / phase_sigs)) / n_timing)
+            chi2_to_mean = (
+                float(np.sum(np.square((to - w_to) / to_sig)) / (n_timing - 1))
+                if n_timing > 1
+                else math.nan
+            )
         else:
-            chi2_amp_mean = 0.0
-            chi2_to_mean = 0.0
+            w_to = math.nan
+            sig_w_to = math.nan
+            chi2_phase = math.nan
+            chi2_to_mean = math.nan
 
         return cls(
             detector=detector,
@@ -622,4 +912,9 @@ class EnsembleCalibrationSummary:
             reduced_chi2_phase=chi2_phase,
             reduced_chi2_amplitude_about_mean=chi2_amp_mean,
             reduced_chi2_timing_about_mean=chi2_to_mean,
+            included_amplitude_pulsar_ids=tuple(r.pulsar.pulsar_id for r in amp_items),
+            included_timing_pulsar_ids=tuple(r.pulsar.pulsar_id for r in timing_items),
+            excluded_timing_pulsar_ids=excluded_timing,
+            low_snr_pulsar_ids=low_snr_ids,
+            provenance=provenance,
         )

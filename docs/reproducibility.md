@@ -12,6 +12,10 @@ All synthetic data generation, glitch schedules, Monte Carlo ensembles, and show
    source .venv/bin/activate
    pip install -e ".[viz,dev]"
    ```
+   To reproduce the exact third-party package versions verified for `v1.1.1` (without tightening flexible runtime bounds in `pyproject.toml`), pass the optional constraints snapshot:
+   ```bash
+   pip install -c constraints-verified.txt -e ".[viz,dev]"
+   ```
 2. **Verify static analysis, strict typing, and full mathematical + Monte Carlo test suite:**
    ```bash
    ruff check src tests scripts

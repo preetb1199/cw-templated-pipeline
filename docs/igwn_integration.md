@@ -45,7 +45,18 @@ cw-templated analyze \
 ## 4. Optional LALSuite Verification Tests
 
 ```bash
+# Availability + live antenna-pattern cross-check against lal.ComputeDetAMResponse:
+pytest -m igwn -v
+
+# Full live isolated (CWSimulator) + binary (lalpulsar_Makefakedata_v5) SFT synthesis
+# and matched-filter amplitude/phase recovery with JPL DE405 ephemerides:
+CW_EARTH_EPHEM=/path/to/earth00-40-DE405.dat.gz \
+CW_SUN_EPHEM=/path/to/sun00-40-DE405.dat.gz \
 pytest -m igwn -v
 ```
 
-When `lalpulsar` is not installed (e.g., on standard laptops and default GitHub Actions runners), `pytest -m igwn` skips `test_optional_real_lalsuite_import_when_available` rather than claiming live verification. In standard local and CI runs, only mocked interface tests (`test_lalsuite_isolated_dispatch_with_mocked_simulator`) execute; live LALSuite SFT synthesis and real LIGO archive ingestion have **not** been verified in CI and must be validated inside an authorized IGWN environment.
+### Verification Scope (Transparent Separation)
+
+- **Standard CI (`ubuntu-latest` / `macos-latest`):** `lalsuite` and JPL DE405 ephemerides are not installed in standard GitHub Actions runners, so `@pytest.mark.igwn` tests skip cleanly and CI verifies `LALPulsarTemplateBackend` via mocked interface tests (`test_lalsuite_isolated_dispatch_with_mocked_simulator`).
+- **Local `v1.1.1` Live LALSuite Verification (`lalsuite 8.0.1.1` + DE405):** Verified locally in an isolated `venv_igwn` environment via `pytest -m igwn -v`, confirming `< 5 × 10⁻⁷` agreement between `compute_antenna_patterns` and `lal.ComputeDetAMResponse` (H1 & L1) as well as live isolated (`CWSimulator`) and eccentric binary (`lalpulsar_Makefakedata_v5`) SFT synthesis, authoritative SFT header reading, and exact matched-filter amplitude and phase recovery.
+- **Real LIGO Strain Archives:** End-to-end ingestion of proprietary LIGO O4 strain SFTs requires an authorized IGWN computing environment and has not been re-run on live cluster strain data in this local release.
