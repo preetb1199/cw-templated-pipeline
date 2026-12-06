@@ -226,9 +226,9 @@ def generate_architecture_diagram(output_dir: Path) -> None:
         0.204,
         "Signal Template Engine",
         [
-            "LALSuite MFDv5 (production)",
+            "LALSuite MFDv5 (optional IGWN)",
             "AnalyticCWSimulator (standalone)",
-            "SSB + exact Keplerian binary phase",
+            "Solar + Keplerian binary delay",
             "Antenna F+(t), Fx(t) (templates.py)",
         ],
         facecolor="white",
@@ -303,7 +303,7 @@ def generate_architecture_diagram(output_dir: Path) -> None:
         "Cumulative Estimator",
         [
             "Median-scaled O(N) prefix sums",
-            "(prevents float cancellation)",
+            "(avoids float64 underflow)",
             "ĥ_cos, ĥ_sin  &  σ_cos, σ_sin",
             "ĥ₀ = √(ĥ_cos² + ĥ_sin²)",
             "ΔΦ = atan2(ĥ_sin, ĥ_cos)",
@@ -322,7 +322,7 @@ def generate_architecture_diagram(output_dir: Path) -> None:
         "Uncertainty & Calibration",
         [
             "First-order σ(ĥ₀), σ(ΔΦ) propagation",
-            "Low-SNR regime flag (SNR < 5)",
+            "Low-SNR regime flag (SNR < 3.0)",
             "SNR = ĥ₀ / σ(ĥ₀) vs. expected √T",
             "Fractional residual  δh₀ / h₀",
             "Timing offset  Δt = ΔΦ / (2π f₀)",

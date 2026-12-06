@@ -10,7 +10,7 @@ All quantitative verification experiments below are executed deterministically o
 
 ### Measured Monte Carlo Summary (`seed = 2026`, `N_trials = 200`, `N_SFT = 32`, `K = 25`, `ddof = 1`)
 
-| Estimator | Mean Pull $\bar{z}$ (ideal `0.00`) | Pull Std $s_z$ (theory $\sqrt{49/45} \approx 1.04$) | $1\sigma$ Coverage (ideal `68.3%`) | $2\sigma$ Coverage (ideal `95.4%`) |
+| Estimator | Mean Pull $\bar{z}$ (ideal `0.00`) | Pull Std $s_z$ (large-$N$ asymp. $\sqrt{49/45} \approx 1.04$) | $1\sigma$ Coverage (ideal `68.3%`) | $2\sigma$ Coverage (asymp. `~94.5%`) |
 | :--- | ---: | ---: | ---: | ---: |
 | In-phase $\hat{h}_{0,\cos}$ | `-0.10` | `0.98` | `71.0%` | `94.5%` |
 | Quadrature $\hat{h}_{0,\sin}$ | `-0.06` | `1.01` | `70.5%` | `94.5%` |
@@ -18,10 +18,10 @@ All quantitative verification experiments below are executed deterministically o
 
 ### Finite-Sideband Inverse-$\chi^2$ Behavior (`K = 5` vs. `K = 25`)
 
-As derived in [Mathematical Formulation](mathematical_formulation.md#5-on-cumulative-inverse-variance-accumulation), weighting epochs by random per-epoch sample variances $w_n = 1 / s_n^2$ estimated from $M = 2K$ sidebands ($\nu = 2K - 1$ degrees of freedom for `ddof = 1`) yields an unbiased estimator whose exact theoretical standardized pull dispersion is $\sqrt{\nu / (\nu - 4)}$ for $\nu > 4$:
+As derived in [Mathematical Formulation](mathematical_formulation.md#5-on-cumulative-inverse-variance-accumulation), under locally white, mutually independent Gaussian off-source sidebands and independent SFT epochs, weighting by random per-epoch sample variances $w_n = 1 / s_n^2$ ($\nu = 2K - 1$ degrees of freedom for `ddof = 1`) yields an unbiased scale-mixture-of-Gaussians pull whose variance interpolates from exact Student-$t_\nu$ ($\nu / (\nu - 2)$ at $N = 1$) up to the large-epoch ($N \to \infty$) asymptotic dispersion $\sqrt{\nu / (\nu - 4)}$ for $\nu > 4$:
 
-- **Default O4 configuration (`K = 5`, $\nu = 9$):** Theoretical $\operatorname{std}(z) = \sqrt{9/5} \approx 1.342$ (nominal $2\sigma$ coverage $\approx 86.4\%$). Verified in `tests/test_monte_carlo_validation.py` (`seed = 202604`, 120 trials).
-- **Large-sideband regime (`K = 25`, $\nu = 49$):** Theoretical $\operatorname{std}(z) = \sqrt{49/45} \approx 1.043$ (nominal $2\sigma$ coverage $\approx 94.5\%$). Verified in both `tests/test_monte_carlo_validation.py` (`seed = 202605`) and Figure 1 above.
+- **Default O4 configuration (`K = 5`, $\nu = 9$):** Interpolates from $\sqrt{9/7} \approx 1.134$ ($N = 1$) through $\approx 1.320$ ($N = 24$, $2\sigma$ coverage $\approx 87.1\%$) to the large-$N$ asymptotic limit $\sqrt{9/5} \approx 1.342$ ($2\sigma$ coverage $\approx 86.4\%$). Verified empirically in `tests/test_monte_carlo_validation.py` (`seed = 202604`, 120 trials, $N = 24$).
+- **Large-sideband regime (`K = 25`, $\nu = 49$):** Finite-$N$ ($N = 32$: $\approx 1.043$) and large-$N$ asymptotic ($\sqrt{49/45} \approx 1.0435$, $2\sigma$ coverage $\approx 94.5\%$) agree closely. Verified empirically in both `tests/test_monte_carlo_validation.py` (`seed = 202605`) and Figure 1 above.
 
 ## 2. Controlled Paired Time-Domain Inverse-Tukey Gating Verification
 

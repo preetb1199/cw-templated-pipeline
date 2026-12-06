@@ -19,7 +19,9 @@
 
 ## Published LIGO O4a Research Results
 
-During the LIGO **O4a** observing epoch (`2023-05-24` to `2024-01-16`), **18 simulated CW neutron-star sources** (`16` isolated + `2` Scorpius X-1-like circular binaries spanning `12.43–2991.09 Hz` and `h_0 ∈ [3.2 × 10⁻²⁶, 2.65 × 10⁻²⁴]`) were continuously actuated onto the H1 and L1 test masses via photon calibrators. By coherently projecting narrowband `1800 s` Short Fourier Transforms (SFTs) onto exact phase- and amplitude-modulated signal templates, the templated method validates broadband strain calibration, self-gating integrity, and microsecond timing coherence over **tens of billions of signal cycles** (up to $\sim 10^{11}$ cycles across full observing runs).
+> **Operational Pipeline vs. Public Package:** The peer-reviewed LIGO O4a quantitative measurements and Figures 1–9, 17, and 19 below were produced using the **original operational LIGO O4 cluster pipeline** operating on authorized H1/L1 SFT archives and LALSuite templates. This public repository (`cw_templated`) is the **refactored, standalone, typed Python re-implementation** of the templated matched-filter methodology, verified locally and in CI on 100% synthetic workloads, Monte Carlo calibration tests, and mocked LALSuite interface tests (live LALSuite/IGWN SFT ingestion is optional and skipped in standard CI environments where `lalpulsar` is not installed).
+
+During the LIGO **O4a** observing epoch (`2023-05-24` to `2024-01-16`), **18 simulated CW neutron-star sources** (`16` isolated + `2` Scorpius X-1-like circular binaries spanning `12.43–2991.09 Hz` and `h_0 ∈ [3.2 × 10⁻²⁶, 2.65 × 10⁻²⁴]`) were continuously actuated onto the H1 and L1 test masses via photon calibrators. By coherently projecting narrowband `1800 s` Short Fourier Transforms (SFTs) onto phase- and amplitude-modulated signal templates, the templated method validates broadband strain calibration, self-gating integrity, and microsecond timing coherence over **tens of billions of signal cycles** (up to $\sim 10^{11}$ cycles across full observing runs).
 
 ### Ensemble Calibration Accuracy & Microsecond Timing Verification (Published Figs. 6 & 8)
 
@@ -60,19 +62,19 @@ Because the templated method incorporates known injection polarizations $(\cos\i
 
 ### Scientific & Computational Highlights
 
-- **Exact Coherent Frequency-Domain Matched Filtering (`matched_filter.py`):**
+- **Coherent Frequency-Domain Matched Filtering (`matched_filter.py`):**
   - Explicit DFT bin-index and frequency-grid alignment validation between detector and template SFTs, plus `NaN`/`inf` and zero-power guards.
   - Greedy adaptive **99%-power spectral support** selection (`find_spectral_support`) around the Doppler-shifted instantaneous signal peak.
   - Separate in-phase ($\Re\{P[k]\}$) and quadrature ($\Im\{P[k]\}$) projections normalized by $\Lambda_k = \sum |s_T[i]|^2 / h_{\text{inj}}^2$, with empirical noise variances from **$2K = 10$ adjacent off-source control bands** ($m = \pm 1, \dots, \pm 5$, configurable `sideband_ddof`).
-  - **Median-scaled $O(N)$ vectorized `cumsum`** inverse-variance accumulation preventing float64 cancellation at $10^{-25}$ strain scales, singularity-free first-order uncertainty propagation, and low-SNR Ricean regime flagging (`SNR < 5`).
+  - **Median-scaled $O(N)$ vectorized `cumsum`** inverse-variance accumulation avoiding float64 overflow/underflow at $10^{-25}$ strain scales, singularity-free first-order uncertainty propagation, and low-SNR Ricean regime flagging (`SNR < 3.0`, `LOW_SNR_WARNING_THRESHOLD = 3.0`).
 - **Isolated & Binary Waveform Synthesis (`templates.py`):**
-  - Strategy-pattern `TemplateBackend` protocol supporting both production **LALSuite / IGWN** (`LALPulsarTemplateBackend`: `CWSimulator` + `Makefakedata_v5`) and a zero-LALSuite standalone simulator (`AnalyticCWSimulatorBackend`) with JKS98 sidereal antenna patterns, Solar System Barycenter Doppler shifts, and an **exact vectorized Newton-Raphson Kepler solver** (`solve_kepler_equation`, `< 10⁻¹³ rad` residual) for arbitrary orbital eccentricities.
-  - Controlled **paired time-domain transient glitch injection and smooth inverse-Tukey gating** (`build_inverse_tukey_gate`, `simulate_paired_observation_datasets`) on identical signal+noise realizations for rigorous gated-vs-ungated validation.
-- **Production-Grade Scientific Software Engineering (`segments.py`, `pipeline.py`, `reporting.py`, `cli.py`):**
+  - Strategy-pattern `TemplateBackend` protocol supporting an optional **LALSuite / IGWN** adapter (`LALPulsarTemplateBackend`: `CWSimulator` + `Makefakedata_v5`, verified via mocked unit tests in CI; live `lalpulsar` execution requires an IGWN environment) alongside a zero-LALSuite standalone simulator (`AnalyticCWSimulatorBackend`) with JKS98 sidereal antenna patterns, circular-orbit solar Rømer shifts, and a **vectorized Newton-Raphson Kepler solver** (`solve_kepler_equation`, `< 10⁻¹³ rad` residual) for arbitrary orbital eccentricities (see [Scope & Limitations](docs/limitations.md) for differences vs. full JPL DE405 relativistic barycentering).
+  - Controlled **paired baseband time-domain transient glitch injection and smooth inverse-Tukey gating** (`build_inverse_tukey_gate`, `simulate_paired_observation_datasets`) on identical synthetic signal+noise realizations for algorithmic gated-vs-ungated verification.
+- **Research Software Engineering (`segments.py`, `pipeline.py`, `reporting.py`, `cli.py`):**
   - Coalesced **$O(N \log M)$ `SegmentIndex`** interval bisection replacing brute-force segment scans.
   - **Pickle-free, atomic `.npz` archive persistence** (`allow_pickle=False` + unique temp files + POSIX `os.replace` + optional `fsync`), timestamp-level archive auditing, idempotent daily backfill, and `ProcessPoolExecutor` parallelism.
   - Zero-JS responsive **HTML5 monitoring portal** with per-pulsar detail subpages and machine-readable JSON/TSV/CSV exports.
-  - Strictly typed (`mypy --strict`, zero `# type: ignore`, PEP 561 `py.typed`), standards-compliant TOML configuration (`tomllib`/`tomli`), and CI-verified across **Python 3.10, 3.11, 3.12, and 3.13** on Linux and macOS.
+  - Strictly typed (`mypy --strict`, zero `# type: ignore`, PEP 561 `py.typed`), standards-compliant TOML configuration (`tomllib`/`tomli`), and CI-verified on synthetic and mocked tests across **Python 3.10, 3.11, 3.12, and 3.13** on Linux and macOS.
 
 ---
 
@@ -93,7 +95,7 @@ pip install -e ".[viz]"
 # Optional: developer & test toolchain (pytest, ruff, mypy, scipy)
 pip install -e ".[viz,dev]"
 
-# Optional: IGWN / LALSuite production backend (for authorized LIGO SFT archives)
+# Optional: IGWN / LALSuite adapter dependencies (for authorized LIGO SFT archives; not verified live in standard CI)
 pip install -e ".[viz,igwn]"
 ```
 
@@ -110,7 +112,7 @@ This generates compressed `.npz` archives, per-pulsar diagnostics, ensemble cali
 | :---: | :---: |
 | ![Synthetic Ensemble Calibration Overview](docs/assets/synthetic_validation/h1_gated_ensemble_overview.png) | ![Synthetic Monte Carlo Statistical Validation](docs/assets/synthetic_validation/monte_carlo_validation.png) |
 
-*Strictly synthetic local outputs (zero real LIGO data). Left: 12 synthetic pulsars (`10` isolated + `2` binary, `120` SFTs, smooth inverse-Tukey gating; $\langle \delta h_0/h_0 \rangle = +0.0013 \pm 0.0044$, $\chi^2_\nu = 1.18$). Right: 200-trial Gaussian Monte Carlo verifying unbiased pulls ($\bar{z} \in [-0.10, -0.06]$, $s_z \in [0.98, 1.01]$ vs. finite-sideband theory $\sqrt{49/45} \approx 1.04$) and exact $\mathrm{SNR} \propto \sqrt{N_{\text{SFT}}}$ scaling. See [Statistical Validation](docs/validation.md).*
+*Strictly synthetic local outputs (zero real LIGO data). Left: 12 synthetic pulsars (`10` isolated + `2` binary, `120` SFTs, smooth inverse-Tukey gating; $\langle \delta h_0/h_0 \rangle = +0.0013 \pm 0.0044$, $\chi^2_\nu = 1.18$). Right: 200-trial independent Gaussian Monte Carlo verifying unbiased pulls ($\bar{z} \in [-0.10, -0.06]$, $s_z \in [0.98, 1.01]$ vs. large-$N$ asymptotic dispersion $\sqrt{49/45} \approx 1.04$) and coherent $\mathrm{SNR} \propto \sqrt{N_{\text{SFT}}}$ scaling. See [Statistical Validation](docs/validation.md).*
 
 ### CLI Subcommands (`cw-templated`)
 

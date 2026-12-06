@@ -76,26 +76,31 @@ $$\hat{h}_{0,\sin,n} = \frac{\operatorname{Im}(P_{0,n})}{D_n}, \qquad \sigma_{\s
 
 ## 5. $O(N)$ Cumulative Inverse-Variance Accumulation
 
-Across $N$ valid epochs, cumulative minimum-variance linear combinations of each quadrature component are computed in $O(N)$ vectorized time using `numpy.cumsum` (replacing the $O(N^2)$ nested prefix loop of the prototype code):
+Across $N$ valid epochs, cumulative inverse-variance weighted linear combinations of each quadrature component are computed in $O(N)$ vectorized time using `numpy.cumsum` (replacing the $O(N^2)$ nested prefix loop of the prototype code):
 
 $$\hat{h}_{0,\cos}^{\text{cum}}[n] = \frac{\sum_{m=1}^{n} \hat{h}_{0,\cos,m}\,\sigma_{\cos,m}^{-2}}{\sum_{m=1}^{n} \sigma_{\cos,m}^{-2}}, \qquad \sigma_{\cos}^{\text{cum}}[n] = \left(\sum_{m=1}^{n} \sigma_{\cos,m}^{-2}\right)^{-1/2}$$
 
-and identically for $\hat{h}_{0,\sin}^{\text{cum}}[n]$ and $\sigma_{\sin}^{\text{cum}}[n]$. To prevent floating-point overflow/underflow when squaring $1/\sigma_m \sim 10^{25}$, weights are normalized internally by the median epoch scale $s_{\text{med}} = \operatorname{median}_m(\sigma_m)$: $\tilde{w}_m = (s_{\text{med}} / \sigma_m)^2$.
+and identically for $\hat{h}_{0,\sin}^{\text{cum}}[n]$ and $\sigma_{\sin}^{\text{cum}}[n]$. To avoid float64 overflow/underflow when squaring $1/\sigma_m \sim 10^{25}$, weights are rescaled internally by the median epoch scale $s_{\text{med}} = \operatorname{median}_m(\sigma_m)$: $\tilde{w}_m = (s_{\text{med}} / \sigma_m)^2$. Note that inverse-variance weighting is minimum-variance linear unbiased (Gauss–Markov optimal) only when true epoch variances $\sigma_m^2$ are known; substituting empirical finite-DOF sideband variances $s_m^2$ preserves unbiasedness under symmetric noise but introduces finite-sample dispersion inflation as quantified below.
 
-### Finite-Sideband Inverse-$\chi^2$ Pull Statistics
+### Finite-Sideband Inverse-$\chi^2$ Pull Statistics (Finite-$N$ vs. Large-$N$ Asymptotic Behavior)
 
-When per-epoch variance estimates $s_m^2$ are drawn from $M = 2K$ i.i.d. Gaussian off-source sidebands ($\nu = M - 1$ for `ddof = 1`), $\nu s_m^2 / \sigma^2 \sim \chi^2_\nu$. Weighting epochs by random inverse variances $w_m = 1/s_m^2$ couples the weights to downward variance fluctuations:
+Consider the idealized Gaussian noise baseline satisfying three assumptions: (i) locally white, circularly symmetric stationary Gaussian noise across the signal window and all $M = 2K$ disjoint off-source control bands (no narrow spectral lines or adjacent-band leakage), (ii) mutual statistical independence among the $2K$ sideband projections and the on-source projection $P_{0,m}$, so that $\nu s_m^2 / \sigma_m^2 \sim \chi^2_\nu$ with $\nu = M - 1 = 2K - 1$ for `ddof = 1` independently of $\hat{h}_{0,\cos,m}$, and (iii) statistical independence across SFT epochs $m = 1, \dots, N$.
 
-$$\mathbb{E}\!\left[\frac{1}{s_m^2}\right] = \frac{1}{\sigma^2}\frac{\nu}{\nu - 2}, \qquad \frac{\mathbb{E}[w_m^2]}{(\mathbb{E}[w_m])^2} = \frac{\nu - 2}{\nu - 4} \quad (\nu > 4)$$
+Under these assumptions, writing random weights $w_m = 1 / s_m^2$, the standardized cumulative pull $z = (\hat{h}_{0,\cos}^{\text{cum}} - h_{0,\text{true}}) / \sigma_{\cos}^{\text{cum}}$ conditioned on $\{w_m\}$ satisfies:
 
-Consequently, the standardized cumulative pull $z = (\hat{h}_{0,\cos}^{\text{cum}} - h_{0,\text{true}}) / \sigma_{\cos}^{\text{cum}}$ remains **unbiased** ($\mathbb{E}[z] = 0$), with exact analytical dispersion:
+$$z \mid \{w_m\} \sim \mathcal{N}\!\left(0,\; V_N\right), \qquad V_N = \frac{\sum_{m=1}^{N} w_m^2 \sigma_m^2}{\sum_{m=1}^{N} w_m}$$
 
-$$\operatorname{std}(z) = \sqrt{\frac{\nu}{\nu - 4}} \quad (\nu > 4)$$
+Because $z$ is a zero-mean scale mixture of Gaussians, it remains **unbiased** ($\mathbb{E}[z] = 0$), while its dispersion depends on both the sideband degrees of freedom $\nu$ and the number of accumulated epochs $N$:
 
-- At the O4 default $K = 5$ ($M = 10, \nu = 9$), $\operatorname{std}(z) = \sqrt{9/5} \approx 1.342$ (nominal $2\sigma$ coverage $\approx 86.4\%$).
-- Increasing to $K = 25$ ($M = 50, \nu = 49$) yields $\operatorname{std}(z) = \sqrt{49/45} \approx 1.043$ (nominal $2\sigma$ coverage $\approx 94.5\%$).
+- **Single-epoch exact finite-sample limit ($N = 1$, $\nu > 2$):** $V_1 = w_1 \sigma_1^2 = \nu / U_1$ with $U_1 \sim \chi^2_\nu$, so $z$ follows an exact **Student-$t_\nu$** distribution with variance $\operatorname{Var}(z) = \nu / (\nu - 2)$ (e.g., $\operatorname{std}(z) = \sqrt{9/7} \approx 1.134$ and $2\sigma$ coverage $92.3\%$ for $K = 5, \nu = 9$).
+- **Large-epoch asymptotic limit ($N \to \infty$ at fixed $\nu > 4$):** For homoscedastic noise (or bounded heteroscedastic weights whose mean inverse variance stabilizes), the Law of Large Numbers yields:
+  $$V_N \xrightarrow{p} \frac{\nu^2\,\mathbb{E}[U^{-2}]}{\nu\,\mathbb{E}[U^{-1}]} = \frac{\nu}{\nu - 4}, \qquad z \xrightarrow{d} \mathcal{N}\!\left(0,\; \frac{\nu}{\nu - 4}\right) \quad (\nu > 4)$$
+  giving the large-$N$ asymptotic pull dispersion $\operatorname{std}_{\infty}(z) = \sqrt{\nu / (\nu - 4)}$ and asymptotic Gaussian $2\sigma$ coverage $\operatorname{erf}\!\left(\sqrt{2(\nu - 4)/\nu}\right)$:
+  - At the O4 default $K = 5$ ($M = 10, \nu = 9$): large-$N$ asymptotic $\operatorname{std}_{\infty}(z) = \sqrt{9/5} \approx 1.342$ ($2\sigma$ coverage $\approx 86.4\%$); for finite $N = 24$, $\sqrt{\mathbb{E}[V_{24}]} \approx 1.320$ ($2\sigma$ coverage $\approx 87.1\%$).
+  - At $K = 25$ ($M = 50, \nu = 49$): large-$N$ asymptotic $\operatorname{std}_{\infty}(z) = \sqrt{49/45} \approx 1.0435$ ($2\sigma$ coverage $\approx 94.5\%$), closely matched at finite $N = 32$ ($\sqrt{\mathbb{E}[V_{32}]} \approx 1.043$, $2\sigma \approx 94.5\%$).
+- **Finite-$N$ interpolation & real-data caveat:** For finite $N > 1$, $\mathbb{E}[V_N]$ increases monotonically from $\nu/(\nu - 2)$ toward $\nu/(\nu - 4)$ as $N$ grows, and $z$ retains slightly heavier tails than a pure Gaussian. In real LIGO strain data, non-stationary noise, narrow spectral lines contaminating sidebands, or window leakage can further violate the idealized i.i.d. Gaussian baseline.
 
-Both regimes are verified quantitatively in `tests/test_monte_carlo_validation.py` and [validation.md](validation.md).
+Both regimes are verified empirically in `tests/test_monte_carlo_validation.py` and [validation.md](validation.md).
 
 ---
 

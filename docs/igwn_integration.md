@@ -48,4 +48,4 @@ cw-templated analyze \
 pytest -m igwn -v
 ```
 
-When `lalpulsar` is not installed (e.g., on standard laptops and default GitHub Actions runners), `pytest -m igwn` honestly reports the LALSuite test as `SKIPPED`, while mocked unit tests (`test_lalsuite_isolated_dispatch_with_mocked_simulator`) still verify the backend interface contract.
+When `lalpulsar` is not installed (e.g., on standard laptops and default GitHub Actions runners), `pytest -m igwn` skips `test_optional_real_lalsuite_import_when_available` rather than claiming live verification. In standard local and CI runs, only mocked interface tests (`test_lalsuite_isolated_dispatch_with_mocked_simulator`) execute; live LALSuite SFT synthesis and real LIGO archive ingestion have **not** been verified in CI and must be validated inside an authorized IGWN environment.

@@ -229,7 +229,7 @@ Every figure in Part IV is generated **100% locally from deterministic synthetic
 
 ![Synthetic Monte Carlo Validation](assets/synthetic_validation/monte_carlo_validation.png)
 
-- **Quantitative Findings:** Unbiased standardized pull recovery ($\bar{z}_{\cos} = -0.10$, $\bar{z}_{\sin} = -0.06$, $\bar{z}_{\phi} = -0.06$; dispersions $s_z \in [0.98, 1.01]$ vs. finite-sideband theory $\sqrt{49/45} \approx 1.04$; $2\sigma$ coverage `93.0–94.5%`) and exact coherent $\mathrm{SNR} \propto \sqrt{N_{\text{SFT}}}$ scaling. See [Statistical Validation](validation.md).
+- **Quantitative Findings:** Unbiased standardized pull recovery ($\bar{z}_{\cos} = -0.10$, $\bar{z}_{\sin} = -0.06$, $\bar{z}_{\phi} = -0.06$; dispersions $s_z \in [0.98, 1.01]$ vs. large-$N$ asymptotic dispersion $\sqrt{49/45} \approx 1.04$; $2\sigma$ coverage `93.0–94.5%`) and coherent $\mathrm{SNR} \propto \sqrt{N_{\text{SFT}}}$ scaling. See [Statistical Validation](validation.md).
 
 ---
 

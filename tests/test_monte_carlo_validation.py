@@ -1,10 +1,12 @@
 """
 Monte Carlo Statistical Validation Suite for the Templated Matched Filter.
 
-Verifies empirical unbiasedness, exact finite-sideband inverse-chi-squared pull
-calibration (`std(z) = sqrt(nu / (nu - 4))` where `nu = 2*K - 1`), asymptotic
-Gaussian calibration at large `K`, empirical coverage, and coherent `sqrt(N_SFT)`
-SNR scaling across fixed-seed synthetic Gaussian noise ensembles.
+Verifies empirical unbiasedness, finite-sideband inverse-chi-squared pull
+calibration (interpolating from exact Student-t_nu at N=1 toward the large-N
+asymptotic dispersion `sqrt(nu / (nu - 4))` where `nu = 2*K - 1` under
+independent locally white Gaussian sidebands), large-K Gaussian convergence,
+empirical coverage, and coherent `sqrt(N_SFT)` SNR scaling across fixed-seed
+synthetic Gaussian noise ensembles.
 """
 
 from __future__ import annotations
@@ -97,15 +99,17 @@ def _run_mc_ensemble(
 @pytest.mark.slow
 def test_monte_carlo_finite_sideband_and_asymptotic_calibration() -> None:
     """
-    Validate both regimes of the templated matched-filter uncertainty estimator:
+    Validate both regimes of the templated matched-filter uncertainty estimator
+    under mutually independent locally white Gaussian off-source sidebands:
 
     1. Default O4 configuration (`K = 5` -> `M = 10` sidebands, `nu = 9` dof):
        Inverse-variance weighting with per-epoch sample variances `s_n^2 ~ sigma^2 * chi2_nu / nu`
-       analytically predicts pull dispersion `std(z) = sqrt(nu / (nu - 4)) = sqrt(9/5) ~= 1.342`
-       and nominal 2-sigma coverage `erf(2 / (sqrt(2) * 1.342)) ~= 86.4%`.
-    2. Large-sideband asymptotic regime (`K = 25` -> `M = 50` sidebands, `nu = 49` dof):
-       Analytical pull dispersion tightens to `sqrt(49 / 45) ~= 1.043` and nominal 2-sigma
-       coverage converges to `~= 94.5%`.
+       produces a scale-mixture-of-Gaussians pull whose dispersion approaches the large-N
+       asymptotic limit `std_inf(z) = sqrt(nu / (nu - 4)) = sqrt(9/5) ~= 1.342` (finite
+       N=24 dispersion `~= 1.320`, 2-sigma coverage `~= 87.1%`; large-N limit `~= 86.4%`).
+    2. Large-sideband regime (`K = 25` -> `M = 50` sidebands, `nu = 49` dof):
+       Pull dispersion tightens toward the large-N asymptotic limit `sqrt(49 / 45) ~= 1.0435`
+       and 2-sigma coverage approaches `~= 94.5%`.
     """
     # Regime 1: Default K=5 (nu = 9)
     z_cos_5, z_sin_5, z_ph_5, snr_early, snr_final = _run_mc_ensemble(
