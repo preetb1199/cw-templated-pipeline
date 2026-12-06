@@ -8,11 +8,12 @@ Scientific software must clearly state what it models, what it approximates, and
 
 | Aspect | `AnalyticCWSimulatorBackend` (Standalone) | `LALPulsarTemplateBackend` (IGWN Production) |
 | :--- | :--- | :--- |
-| **Solar-system ephemeris** | Circular heliocentric Earth orbit ($v_\oplus/c = 9.936 \times 10^{-5}$, J2000 obliquity) | Full JPL DE405 Earth/Sun ephemerides (`earth00-40-DE405.dat.gz`, `sun00-40-DE405.dat.gz`) |
-| **Relativistic timing** | Geometric solar + exact numerical Keplerian binary Rømer delay | Full barycentric Rømer, Einstein, and Shapiro delays |
+| **Detector antenna response** | Exact 3D ECEF detector-tensor contraction (`Detector.response_tensor` + IAU 1982 GMST + historical GPS leap seconds; verified `< 5 × 10⁻⁷` vs. `lal.ComputeDetAMResponse`) | `XLALComputeDetAMResponse` via `lalpulsar` |
+| **Solar-system ephemeris** | Circular heliocentric Earth orbit ($v_\oplus/c = 9.936 \times 10^{-5}$, J2000 obliquity & orbital longitude) | Full JPL DE405 Earth/Sun ephemerides (`earth00-40-DE405.dat.gz`, `sun00-40-DE405.dat.gz`) |
+| **Relativistic timing** | Geometric solar + exact numerical Keplerian binary Rømer delay (Newton-Raphson + bisection fallback, `< 10⁻¹² rad`) | Full barycentric Rømer, Einstein, and Shapiro delays |
 | **Detector noise** | Analytic smooth O4-scale colored Gaussian ASD | Real non-stationary interferometer strain with spectral lines, violin modes, and environmental artifacts |
-| **Transient glitches & gating** | Localized baseband Gaussian bursts excised by smooth time-domain inverse-Tukey windows | Real interferometer instrumental glitches excised by full-band O4 self-gating pipelines |
-| **Bandwidth synthesis** | Complex heterodyned baseband FFT over narrowband slice | Full-band `CWSimulator` / `lalpulsar_Makefakedata_v5` SFT generation |
+| **Transient glitches & gating** | Localized baseband Gaussian bursts excised by smooth time-domain inverse-Tukey windows at **known (oracle) synthetic glitch locations** | Real interferometer instrumental glitches detected and excised by full-band O4 self-gating pipelines |
+| **Bandwidth synthesis** | Complex heterodyned baseband FFT over narrowband slice (exact `Decimal` mod-1 multi-year carrier-phase reduction) | Full-band `CWSimulator` / `lalpulsar_Makefakedata_v5` SFT generation |
 
 Accordingly, `AnalyticCWSimulatorBackend` should be used for algorithmic verification, Monte Carlo testing, benchmarking, and demonstration—**not** for analyzing real LIGO strain SFTs (which require `LALPulsarTemplateBackend` with matching JPL ephemerides).
 
@@ -22,6 +23,7 @@ Accordingly, `AnalyticCWSimulatorBackend` should be used for algorithmic verific
 2. **Low-SNR Ricean Bias:** Because $\hat{h}_0 = \sqrt{\hat{h}_{0,\cos}^2 + \hat{h}_{0,\sin}^2} \ge 0$, amplitude estimates become positively biased and linearized phase uncertainties lose validity at low SNR (flagged automatically below `LOW_SNR_WARNING_THRESHOLD = 3.0` via `low_snr_regime = True`).
 3. **Locally Flat Off-Source Background:** Off-source sideband noise estimation assumes adjacent shifted bands share the same local PSD as the signal support and are free of narrow spectral lines (e.g., power-mains harmonics or calibration lines).
 4. **Quadrature Independence:** Uncertainty propagation assumes uncorrelated real and imaginary noise projections ($\operatorname{Cov}(\hat{h}_{0,\cos}, \hat{h}_{0,\sin}) = 0$), which holds for circularly symmetric stationary noise.
+5. **Greedy Peak-Centered Spectral Support:** `find_spectral_support` expands greedily outward from the peak template bin to match the operational O4 pipeline convention; for unimodal Doppler-broadened CW lines this closely tracks the compact signal support, though for pathological multi-modal spectra it is not guaranteed to equal the globally shortest interval capturing $\ge 99\%$ power.
 
 ## 3. External Comparison Methods Not Included
 

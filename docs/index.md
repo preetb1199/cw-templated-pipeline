@@ -24,6 +24,7 @@ Welcome to the technical and scientific documentation for **`cw-templated-pipeli
 | Guide | Contents |
 | :--- | :--- |
 | [Scientific Background](scientific_background.md) | Continuous-wave hardware injections in LIGO O4, monitoring goals, relationship between the operational O4 pipeline, this public package, the synthetic simulator, and external comparison methods. |
+| [Original O4 Parity Mapping](original_research_parity.md) | Explicit component-by-component mapping between the original operational O4 cluster pipeline and this refactored public package (exact parity, numerical hardening, synthetic-only components, and excluded cluster artifacts). |
 | [Mathematical Formulation](mathematical_formulation.md) | Complete derivations: SFT normalization, 99%-power spectral support, complex matched filter, off-source sidebands, finite-DOF inverse-$\chi^2$ statistics, $O(N)$ IVW accumulation, uncertainty propagation, timing sign convention, low-SNR Ricean limits, and Keplerian binary delays. |
 | [Software Architecture](architecture.md) | Vector architecture diagram, module layout, Strategy-pattern backends, `SegmentIndex` interval tree, pickle-free atomic `.npz` archive persistence, parallel execution model, and public Python API. |
 | [Data Formats & Schemas](data_formats.md) | Narrowband `.npz` shard format, pulsar catalog JSON / `.cfg` schemas, GPS segment files, and TSV/CSV/JSON/HTML output schemas. |

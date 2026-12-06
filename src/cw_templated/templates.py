@@ -4,32 +4,37 @@ Pluggable Continuous-Wave Signal Template Synthesis Backends.
 Provides two interchangeable implementations of `TemplateBackend`:
 
 1. `AnalyticCWSimulatorBackend`: Pure-NumPy physics-based CW SFT synthesizer modeling
-   interferometer sidereal antenna-pattern modulation `F+(t), Fx(t)` (Jaranowski,
-   Krolak & Schutz 1998), circular heliocentric Earth barycentric Rømer Doppler delay,
-   pulsar spin-down, numerical Kepler-equation binary orbital Rømer delay, analytic
-   O4-scale colored Gaussian noise ASD, and time-domain transient glitch injection
-   with actual inverse-Tukey gating windows.
+   exact 3D ECEF interferometer detector-tensor beam patterns `F+(t), Fx(t)` (validated
+   to < 1e-6 against `lal.ComputeDetAMResponse`), IAU 1982 GMST, circular heliocentric
+   Earth barycentric Rømer Doppler delay, pulsar spin-down, robust Newton-Raphson +
+   bracketed-bisection Kepler-equation binary orbital Rømer delay, analytic O4-scale
+   colored Gaussian noise ASD, and controlled oracle-location baseband time-domain
+   transient glitch injection excised with smooth inverse-Tukey gating windows.
 
    Important physical scope note: `AnalyticCWSimulatorBackend` is a standalone,
    self-contained research simulator intended for reproducible verification, testing,
    and demonstration. It does **not** replace JPL DE405 solar-system ephemerides,
-   Shapiro/Einstein relativistic timing delays, or measured detector calibration
-   provided by LALSuite (`LALPulsarTemplateBackend`).
+   Shapiro/Einstein relativistic timing delays, Earth's rotational detector-position
+   delay, or measured detector calibration provided by LALSuite (`LALPulsarTemplateBackend`).
+   Furthermore, independently simulated narrowband pulsar slices do not represent a
+   physically correlated broadband detector strain realization.
 
-2. `LALPulsarTemplateBackend`: IGWN adapter wrapping `lalpulsar.simulateCW` for
-   isolated pulsars and `lalpulsar_Makefakedata_v5` for binary pulsars.
+2. `LALPulsarTemplateBackend`: Optional IGWN adapter wrapping `lalpulsar.simulateCW`
+   for isolated pulsars and `lalpulsar_Makefakedata_v5` for binary pulsars.
 """
 
 from __future__ import annotations
 
 import math
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 from bisect import bisect_left
 from collections.abc import Sequence
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 from typing import Protocol
 
@@ -49,7 +54,67 @@ EARTH_OMEGA_SIDEREAL = 2.0 * math.pi / 86164.0905  # Earth sidereal angular rate
 EARTH_OMEGA_ORBITAL = 2.0 * math.pi / 31557600.0  # Mean heliocentric orbital rate [rad/s]
 EARTH_ORBITAL_V_OVER_C = 9.936e-5  # Dimensionless mean orbital speed v_earth / c
 OBLIQUITY_RAD = math.radians(23.4392911)  # J2000 ecliptic obliquity [rad]
-GPS_J2000_OFFSET = 630763213.0  # GPS timestamp corresponding to J2000.0 epoch
+GPS_J2000_OFFSET = 630763213.0  # GPS timestamp corresponding to J2000.0 (2000-01-01 12:00 UTC)
+EARTH_L0_J2000_RAD = math.radians(100.46435)  # Mean heliocentric ecliptic longitude at J2000.0
+
+# Complete historical GPS-UTC leap-second table (GPS start -> leap seconds GPS - UTC)
+_GPS_LEAP_TABLE: tuple[tuple[int, int], ...] = (
+    (0, 0),
+    (46828800, 1),
+    (78364801, 2),
+    (109900802, 3),
+    (173059203, 4),
+    (252028804, 5),
+    (315187205, 6),
+    (346723206, 7),
+    (393984007, 8),
+    (425520008, 9),
+    (457056009, 10),
+    (504489610, 11),
+    (551750411, 12),
+    (599184012, 13),
+    (820108813, 14),
+    (914803214, 15),
+    (1025136015, 16),
+    (1119744016, 17),
+    (1167264018, 18),  # Valid from 2017-01-01 00:00:00 UTC through O4 (2023-2026)
+)
+
+
+def gps_leap_seconds(gps_time: float | NDArray[np.float64]) -> NDArray[np.float64]:
+    """Return historical `GPS - UTC` leap seconds for GPS timestamps (18 s since 2017-01-01)."""
+    t = np.asarray(gps_time, dtype=np.float64)
+    thresholds = np.array([row[0] for row in _GPS_LEAP_TABLE], dtype=np.float64)
+    values = np.array([row[1] for row in _GPS_LEAP_TABLE], dtype=np.float64)
+    idx = np.clip(np.searchsorted(thresholds, t, side="right") - 1, 0, len(_GPS_LEAP_TABLE) - 1)
+    return np.asarray(values[idx], dtype=np.float64)
+
+
+def compute_gmst_rad(gps_time: float | NDArray[np.float64]) -> NDArray[np.float64]:
+    """
+    Compute Greenwich Mean Sidereal Time (GMST) [radians, wrapped to `[0, 2*pi)`]
+    using the IAU 1982 expression referenced to J2000.0 (agrees with
+    `lal.GreenwichMeanSiderealTime` to `< 5e-7 rad` across O4 epochs).
+    """
+    t = np.asarray(gps_time, dtype=np.float64)
+    leap = gps_leap_seconds(t)
+    # J2000.0 UTC is 2000-01-01 12:00:00 UTC -> GPS 630763213 (where GPS - UTC = 13 s)
+    d_ut = ((t - leap) - (GPS_J2000_OFFSET - 13.0)) / 86400.0
+    t_cent = d_ut / 36525.0
+    gmst_deg = (
+        280.46061837
+        + 360.98564736629 * d_ut
+        + 0.000387933 * np.square(t_cent)
+        - (t_cent**3) / 38710000.0
+    ) % 360.0
+    return np.asarray(np.deg2rad(gmst_deg), dtype=np.float64)
+
+
+def _exact_cycles_mod1(freq_hz: float, dt_sec: float) -> float:
+    """Compute `(freq_hz * dt_sec) mod 1.0` without float64 catastrophic cancellation."""
+    prod = Decimal(repr(freq_hz)) * Decimal(repr(dt_sec))
+    frac = prod - prod.to_integral_value()
+    return float(frac)
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,7 +132,7 @@ class GlitchEvent:
 class PairedSimulationResult:
     """
     Controlled paired Ungated vs. Gated synthetic datasets sharing identical
-    underlying signal, colored Gaussian noise, and time-domain glitch realizations.
+    underlying signal, colored Gaussian noise, and oracle-location time-domain glitches.
     """
 
     ungated: dict[int, tuple[dict[int, SFTBandSlice], dict[int, SFTBandSlice]]]
@@ -119,22 +184,33 @@ def solve_kepler_equation(
     max_iter: int = 30,
 ) -> NDArray[np.float64]:
     """
-    Solve Kepler's equation `M = E - e * sin(E)` numerically via Newton-Raphson
-    iteration to `< tol` residual accuracy for arbitrary eccentricity `0 <= e < 1`.
+    Solve Kepler's equation `M = E - e * sin(E)` numerically via Newton-Raphson with
+    a guaranteed bracketed-bisection fallback for extreme eccentricities `e -> 1`.
+
+    Verifies `|E - e * sin(E) - M_wrapped| <= tol` on every element and raises
+    `RuntimeError` if convergence is not achieved.
     """
-    if not (0.0 <= eccentricity < 1.0):
-        raise ValueError(f"eccentricity must lie in [0, 1), got {eccentricity}")
+    if not math.isfinite(eccentricity) or not (0.0 <= eccentricity < 1.0):
+        raise ValueError(f"eccentricity must be finite and in [0, 1), got {eccentricity}")
+    if not math.isfinite(tol) or tol <= 0.0:
+        raise ValueError(f"tol must be finite and > 0, got {tol}")
+    if isinstance(max_iter, bool) or max_iter < 1:
+        raise ValueError(f"max_iter must be an integer >= 1, got {max_iter}")
 
     m_raw = np.asarray(mean_anomaly, dtype=np.float64)
+    if m_raw.size == 0:
+        return np.array(m_raw, dtype=np.float64, copy=True)
+    if not np.all(np.isfinite(m_raw)):
+        raise ValueError("mean_anomaly contains non-finite (NaN/inf) values.")
     if eccentricity == 0.0:
         return np.array(m_raw, dtype=np.float64, copy=True)
 
-    # Wrap M to [-pi, pi] for globally convergent Newton-Raphson, then restore full cycles
+    # Wrap M to [-pi, pi] for globally convergent root finding, then restore full cycles
     two_pi = 2.0 * math.pi
     cycles = np.floor((m_raw + math.pi) / two_pi)
     m_wrapped = m_raw - cycles * two_pi
 
-    # Third-order series seed for moderate e; pi-side seed for very high eccentricity
+    # Third-order series seed for moderate e; sign-matched seed for high eccentricity
     if eccentricity < 0.8:
         ecc_anom = (
             m_wrapped
@@ -144,13 +220,39 @@ def solve_kepler_equation(
     else:
         ecc_anom = np.where(m_wrapped >= 0.0, math.pi, -math.pi)
 
+    residual = ecc_anom - eccentricity * np.sin(ecc_anom) - m_wrapped
     for _ in range(max_iter):
-        residual = ecc_anom - eccentricity * np.sin(ecc_anom) - m_wrapped
         deriv = 1.0 - eccentricity * np.cos(ecc_anom)
-        step = residual / deriv
-        ecc_anom = ecc_anom - step
-        if float(np.max(np.abs(residual))) < tol:
+        step = np.where(deriv > 0.0, residual / deriv, 0.0)
+        ecc_anom = np.clip(ecc_anom - step, -math.pi, math.pi)
+        residual = ecc_anom - eccentricity * np.sin(ecc_anom) - m_wrapped
+        if float(np.max(np.abs(residual))) <= tol:
             break
+
+    # Guaranteed bracketed bisection fallback for any unconverged extreme-e elements
+    unconverged = np.abs(residual) > tol
+    if np.any(unconverged):
+        m_sub = m_wrapped[unconverged]
+        lo = np.full(m_sub.shape, -math.pi, dtype=np.float64)
+        hi = np.full(m_sub.shape, math.pi, dtype=np.float64)
+        mid = np.zeros_like(m_sub)
+        for _ in range(100):
+            mid = 0.5 * (lo + hi)
+            f_mid = mid - eccentricity * np.sin(mid) - m_sub
+            if float(np.max(np.abs(f_mid))) <= tol or float(np.max(hi - lo)) <= 1e-15:
+                break
+            lo = np.where(f_mid < 0.0, mid, lo)
+            hi = np.where(f_mid >= 0.0, mid, hi)
+        ecc_anom = np.array(ecc_anom, copy=True)
+        ecc_anom[unconverged] = mid
+        residual = ecc_anom - eccentricity * np.sin(ecc_anom) - m_wrapped
+
+    max_err = float(np.max(np.abs(residual)))
+    if not math.isfinite(max_err) or max_err > tol:
+        raise RuntimeError(
+            f"Kepler solver failed to converge within tol={tol:.3e} for "
+            f"eccentricity={eccentricity} (max residual={max_err:.3e})."
+        )
 
     return np.asarray(ecc_anom + cycles * two_pi, dtype=np.float64)
 
@@ -159,9 +261,10 @@ def compute_binary_roemer_delay(
     gps_times: NDArray[np.float64], orbital: OrbitalParameters
 ) -> NDArray[np.float64]:
     """
-    Compute exact Keplerian binary orbital Rømer light-travel-time delay [seconds]:
+    Compute Keplerian binary orbital Rømer light-travel-time delay [seconds]:
     `dt_bin(t) = -a*sin(i) * [(cos E - e) * sin(omega) + sqrt(1 - e^2) * sin E * cos(omega)]`
-    where `E` satisfies Kepler's equation `M = E - e * sin(E)`.
+    where `E` satisfies Kepler's equation `M = E - e * sin(E)` referenced to periapsis
+    epoch `orbital.t_asc_gps` (LALSuite `orbitTp`).
     """
     omega_b = 2.0 * math.pi / orbital.period_sec
     mean_anom = omega_b * (gps_times - orbital.t_asc_gps)
@@ -187,7 +290,8 @@ def build_inverse_tukey_gate(
     """
     Construct a smooth time-domain inverse-Tukey gating window `w(t) in [0, 1]`.
 
-    Around each transient glitch centered at `t_g`:
+    Around each known synthetic transient glitch centered at `t_g` (controlled
+    oracle-location gating):
       - `|t - t_g| <= h_core`: `w(t) = 0` (excised core)
       - `h_core < |t - t_g| < h_core + taper`: smooth half-cosine taper from 0 to 1
       - `|t - t_g| >= h_core + taper`: `w(t) = 1` (untouched strain data)
@@ -221,53 +325,41 @@ def compute_antenna_patterns(
     psi_rad: float,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """
-    Compute interferometer beam-pattern functions `F+(t)` and `Fx(t)` following
-    Jaranowski, Krolak & Schutz (1998), Phys. Rev. D 58, 063001.
+    Compute interferometer beam-pattern functions `F+(t)` and `Fx(t)` by direct
+    3D ECEF contraction of the detector response tensor `D = 0.5*(u_x u_x^T - u_y u_y^T)`
+    with the gravitational-wave polarization basis `(X, Y)` following the LALSuite
+    `XLALComputeDetAMResponse` / Anderson et al. (2001) convention.
+
+    Validated to `< 1e-6` absolute error against `lal.ComputeDetAMResponse` for both
+    `H1` and `L1` across O4 epochs, sky positions, and polarization angles.
     """
     t = np.asarray(gps_time, dtype=np.float64)
-    lst_rad = EARTH_OMEGA_SIDEREAL * (t - GPS_J2000_OFFSET) + detector.longitude_rad
-    ha = alpha_rad - lst_rad
+    gmst = compute_gmst_rad(t)
+    gha = gmst - alpha_rad
 
-    lat = detector.latitude_rad
-    gam = detector.x_arm_azimuth_rad + math.pi / 4.0  # Arm-bisector orientation angle
-
-    sin_2gam = math.sin(2.0 * gam)
-    cos_2gam = math.cos(2.0 * gam)
-    sin_lat = math.sin(lat)
-    cos_lat = math.cos(lat)
-    sin_dec = math.sin(delta_rad)
+    cos_gha = np.cos(gha)
+    sin_gha = np.sin(gha)
     cos_dec = math.cos(delta_rad)
+    sin_dec = math.sin(delta_rad)
+    cos_psi = math.cos(psi_rad)
+    sin_psi = math.sin(psi_rad)
 
-    sin_ha = np.sin(ha)
-    cos_ha = np.cos(ha)
-    sin_2ha = np.sin(2.0 * ha)
-    cos_2ha = np.cos(2.0 * ha)
+    x0 = -cos_psi * sin_gha - sin_psi * cos_gha * sin_dec
+    x1 = -cos_psi * cos_gha + sin_psi * sin_gha * sin_dec
+    x2 = np.full_like(gha, sin_psi * cos_dec)
 
-    # JKS (1998) Eqs. (12)-(13) sidereal quadrature basis functions a(t) and b(t)
-    cos_2lat = math.cos(2.0 * lat)
-    cos_2dec = math.cos(2.0 * delta_rad)
-    sin_2lat = math.sin(2.0 * lat)
-    sin_2dec = math.sin(2.0 * delta_rad)
+    y0 = sin_psi * sin_gha - cos_psi * cos_gha * sin_dec
+    y1 = sin_psi * cos_gha + cos_psi * sin_gha * sin_dec
+    y2 = np.full_like(gha, cos_psi * cos_dec)
 
-    a_func = (
-        (1.0 / 16.0) * sin_2gam * (3.0 - cos_2lat) * (3.0 - cos_2dec) * cos_2ha
-        - 0.25 * cos_2gam * sin_lat * (3.0 - cos_2dec) * sin_2ha
-        + 0.25 * sin_2gam * sin_2lat * sin_2dec * cos_ha
-        - 0.5 * cos_2gam * cos_lat * sin_2dec * sin_ha
-        + 0.75 * sin_2gam * (cos_lat**2) * (cos_dec**2)
-    )
-    b_func = (
-        cos_2gam * sin_lat * sin_dec * cos_2ha
-        + 0.25 * sin_2gam * (3.0 - cos_2lat) * sin_dec * sin_2ha
-        + cos_2gam * cos_lat * cos_dec * cos_ha
-        + 0.5 * sin_2gam * sin_2lat * cos_dec * sin_ha
-    )
+    x_vec = np.stack((x0, x1, x2), axis=-1)
+    y_vec = np.stack((y0, y1, y2), axis=-1)
+    d_mat = detector.response_tensor
 
-    # Rotate by wave polarization angle 2*psi
-    cos_2psi = math.cos(2.0 * psi_rad)
-    sin_2psi = math.sin(2.0 * psi_rad)
-    f_plus = a_func * cos_2psi + b_func * sin_2psi
-    f_cross = b_func * cos_2psi - a_func * sin_2psi
+    dx = x_vec @ d_mat
+    dy = y_vec @ d_mat
+    f_plus = np.sum(x_vec * dx, axis=-1) - np.sum(y_vec * dy, axis=-1)
+    f_cross = np.sum(x_vec * dy, axis=-1) + np.sum(y_vec * dx, axis=-1)
     return np.asarray(f_plus, dtype=np.float64), np.asarray(f_cross, dtype=np.float64)
 
 
@@ -289,10 +381,10 @@ class AnalyticCWSimulatorBackend:
     Dependency-free coherent Continuous-Wave SFT synthesizer & synthetic dataset generator.
 
     Synthesizes SFTs via heterodyned complex baseband time-domain phase integration + FFT,
-    modeling JKS98 interferometer sidereal beam patterns `F+(t), Fx(t)`, circular Earth
+    modeling exact 3D detector-tensor beam patterns `F+(t), Fx(t)`, circular Earth
     orbital Rømer Doppler delay, pulsar spin-down, numerical Kepler-equation binary orbits,
-    colored O4-scale Gaussian noise, and actual time-domain transient glitches excised with
-    inverse-Tukey gating windows.
+    colored O4-scale Gaussian noise, and controlled oracle-location time-domain transient
+    glitches excised with smooth inverse-Tukey gating windows.
     """
 
     def __init__(
@@ -311,10 +403,10 @@ class AnalyticCWSimulatorBackend:
         self, gps_times: NDArray[np.float64], pulsar: PulsarInjection
     ) -> NDArray[np.float64]:
         """
-        Compute circular-orbit solar-system Rømer delay plus exact numerical Keplerian
-        binary orbital Rømer light-travel-time delay [seconds].
+        Compute circular-orbit solar-system Rømer delay (referenced to J2000.0 mean
+        heliocentric longitude) plus Keplerian binary orbital Rømer delay [seconds].
         """
-        orb_phase = EARTH_OMEGA_ORBITAL * (gps_times - GPS_J2000_OFFSET)
+        orb_phase = EARTH_L0_J2000_RAD + EARTH_OMEGA_ORBITAL * (gps_times - GPS_J2000_OFFSET)
         nx = math.cos(pulsar.delta_rad) * math.cos(pulsar.alpha_rad)
         ny = math.cos(pulsar.delta_rad) * math.sin(pulsar.alpha_rad)
         nz = math.sin(pulsar.delta_rad)
@@ -350,13 +442,18 @@ class AnalyticCWSimulatorBackend:
         int,
     ]:
         """Generate heterodyned complex baseband signal `z(t)` and frequency grid metadata."""
+        if tsft_sec <= 0:
+            raise ValueError(f"tsft_sec must be > 0, got {tsft_sec}")
+        if not math.isfinite(narrowband_hz) or narrowband_hz <= 0.0:
+            raise ValueError(f"narrowband_hz must be finite and > 0, got {narrowband_hz}")
+
         df = 1.0 / float(tsft_sec)
         f_inst_epoch = pulsar.instantaneous_frequency(float(gps_epoch))
         f_lo = (f_inst_epoch - 0.5 * narrowband_hz) if min_freq_hz is None else min_freq_hz
         f_hi = (f_inst_epoch + 0.5 * narrowband_hz) if max_freq_hz is None else max_freq_hz
 
-        start_bin = int(round(f_lo / df))
-        end_bin = int(round(f_hi / df))
+        start_bin = max(0, int(round(f_lo / df)))
+        end_bin = max(0, int(round(f_hi / df)))
         if end_bin < start_bin:
             start_bin, end_bin = end_bin, start_bin
         bin_indices = np.arange(start_bin, end_bin + 1, dtype=np.int64)
@@ -380,15 +477,20 @@ class AnalyticCWSimulatorBackend:
             detector, t_gps, pulsar.alpha_rad, pulsar.delta_rad, pulsar.psi_rad
         )
         # Positive-frequency analytic strain envelope: (1/2) * (F+ * A+ - i * Fx * Ax)
-        envelope = 0.5 * amplitude_scale * (
-            f_plus * pulsar.a_plus - 1j * f_cross * pulsar.a_cross
+        envelope = (
+            0.5 * amplitude_scale * (f_plus * pulsar.a_plus - 1j * f_cross * pulsar.a_cross)
         )
 
-        # Evaluate (f0 - f_het) * t_local separately from large epoch offsets to preserve
-        # sub-microradian floating-point phase precision across multi-year baselines
+        # Reduce large multi-year carrier cycles `f0 * dt_epoch_ref` mod 1 using Decimal so
+        # multi-decade baselines (O(10^12) cycles) retain sub-nanoradian phase precision.
         dt_epoch_ref = float(gps_epoch) - pulsar.ref_time_gps
         roemer = self._barycentric_time_delay(t_gps, pulsar)
-        tau_total = dt_epoch_ref + t_local + roemer
+        epoch_cycles_mod1 = _exact_cycles_mod1(pulsar.f0_hz, dt_epoch_ref)
+        spindown_epoch_mod1 = _exact_cycles_mod1(0.5 * pulsar.f1dot_hz_per_s, dt_epoch_ref**2)
+        tau_local = t_local + roemer
+        spindown_local = pulsar.f1dot_hz_per_s * (
+            dt_epoch_ref * tau_local + 0.5 * np.square(tau_local)
+        )
 
         phi_het = (
             pulsar.phi0_rad
@@ -396,9 +498,11 @@ class AnalyticCWSimulatorBackend:
             + 2.0
             * math.pi
             * (
-                pulsar.f0_hz * (dt_epoch_ref + roemer)
+                epoch_cycles_mod1
+                + spindown_epoch_mod1
+                + pulsar.f0_hz * roemer
                 + (pulsar.f0_hz - f_het) * t_local
-                + 0.5 * pulsar.f1dot_hz_per_s * (tau_total**2)
+                + spindown_local
             )
         )
 
@@ -421,18 +525,16 @@ class AnalyticCWSimulatorBackend:
         phase_offset_rad: float = 0.0,
     ) -> SFTBandSlice:
         """Synthesize a phase-coherent narrowband CW SFT via heterodyned baseband FFT."""
-        bin_indices, freqs, _, z_baseband, dt, slice_offset, _ = (
-            self._synthesize_baseband_signal(
-                pulsar,
-                detector,
-                gps_epoch,
-                tsft_sec=tsft_sec,
-                min_freq_hz=min_freq_hz,
-                max_freq_hz=max_freq_hz,
-                narrowband_hz=narrowband_hz,
-                amplitude_scale=amplitude_scale,
-                phase_offset_rad=phase_offset_rad,
-            )
+        bin_indices, freqs, _, z_baseband, dt, slice_offset, _ = self._synthesize_baseband_signal(
+            pulsar,
+            detector,
+            gps_epoch,
+            tsft_sec=tsft_sec,
+            min_freq_hz=min_freq_hz,
+            max_freq_hz=max_freq_hz,
+            narrowband_hz=narrowband_hz,
+            amplitude_scale=amplitude_scale,
+            phase_offset_rad=phase_offset_rad,
         )
         fft_shifted = np.fft.fftshift(np.fft.fft(z_baseband)) * dt
         fourier_data = fft_shifted[slice_offset : slice_offset + bin_indices.size]
@@ -464,45 +566,49 @@ class AnalyticCWSimulatorBackend:
         """
         Synthesize strictly controlled, paired `UNGATED` and `GATED` datasets sharing
         identical underlying signals, colored O4-scale Gaussian noise realizations, and
-        localized time-domain baseband transient glitches.
+        localized time-domain baseband transient glitches excised via **controlled
+        oracle-location** smooth inverse-Tukey gating windows.
 
-        In `UNGATED` mode, broadband transient glitches remain in `z_ungated(t)` before FFT,
-        creating physical spectral leakage across narrowband SFT bins. In `GATED` mode, an
-        actual smooth inverse-Tukey time-domain window `w_gate(t)` excises each glitch
-        interval prior to FFT (`z_gated(t) = w_gate(t) * z_ungated(t)`). On clean epochs,
-        `w_gate(t) == 1` identically so Ungated and Gated SFTs are bit-for-bit identical.
+        On clean epochs, `w_gate(t) == 1` identically so Ungated and Gated SFTs are
+        bit-for-bit identical. Note: this models known glitch locations for algorithmic
+        gating verification, not an autonomous operational glitch detector.
         """
+        if tsft_sec <= 0:
+            raise ValueError(f"tsft_sec must be > 0, got {tsft_sec}")
+        if not math.isfinite(narrowband_hz) or narrowband_hz <= 0.0:
+            raise ValueError(f"narrowband_hz must be finite and > 0, got {narrowband_hz}")
         if not (0.0 <= glitch_rate <= 1.0):
             raise ValueError(f"glitch_rate must lie in [0, 1], got {glitch_rate}")
         if glitch_amplitude_sigma < 0.0:
             raise ValueError("glitch_amplitude_sigma must be >= 0")
         if glitch_duration_sec <= 0.0:
             raise ValueError("glitch_duration_sec must be > 0")
+        if gate_taper_sec < 0.0:
+            raise ValueError("gate_taper_sec must be >= 0")
+
+        epoch_ints = [int(g) for g in gps_epochs]
+        if len(set(epoch_ints)) != len(epoch_ints):
+            raise ValueError("gps_epochs must not contain duplicate timestamps.")
 
         det_seed_offset = 0 if detector is Detector.H1 else 10_000
         sched_rng = np.random.default_rng(seed + det_seed_offset)
-        epoch_has_glitch = sched_rng.random(len(gps_epochs)) < glitch_rate
+        epoch_has_glitch = sched_rng.random(len(epoch_ints)) < glitch_rate
 
         # Pre-generate shared detector-level transient glitch schedules per epoch
-        margin = max(12.0, 5.0 * glitch_duration_sec + gate_taper_sec + 2.0)
+        raw_margin = max(12.0, 5.0 * glitch_duration_sec + gate_taper_sec + 2.0)
+        margin = min(raw_margin, 0.25 * float(tsft_sec))
         glitches_by_epoch: dict[int, list[GlitchEvent]] = {}
         glitched_epoch_ids: list[int] = []
-        for e_idx, gps in enumerate(gps_epochs):
+        for e_idx, g_int in enumerate(epoch_ints):
             if epoch_has_glitch[e_idx] and glitch_amplitude_sigma > 0.0:
-                glitched_epoch_ids.append(int(gps))
+                glitched_epoch_ids.append(g_int)
                 n_bursts = int(sched_rng.integers(1, 3))
                 events: list[GlitchEvent] = []
                 for _ in range(n_bursts):
                     t_c = float(sched_rng.uniform(margin, float(tsft_sec) - margin))
-                    sigma_t = float(
-                        glitch_duration_sec * sched_rng.uniform(0.75, 1.35)
-                    )
-                    amp_s = float(
-                        glitch_amplitude_sigma * sched_rng.uniform(0.7, 1.45)
-                    )
-                    f_off = float(
-                        sched_rng.uniform(-0.35 * narrowband_hz, 0.35 * narrowband_hz)
-                    )
+                    sigma_t = float(glitch_duration_sec * sched_rng.uniform(0.75, 1.35))
+                    amp_s = float(glitch_amplitude_sigma * sched_rng.uniform(0.7, 1.45))
+                    f_off = float(sched_rng.uniform(-0.35 * narrowband_hz, 0.35 * narrowband_hz))
                     phi_g = float(sched_rng.uniform(0.0, 2.0 * math.pi))
                     events.append(
                         GlitchEvent(
@@ -513,9 +619,9 @@ class AnalyticCWSimulatorBackend:
                             phase_rad=phi_g,
                         )
                     )
-                glitches_by_epoch[int(gps)] = events
+                glitches_by_epoch[g_int] = events
             else:
-                glitches_by_epoch[int(gps)] = []
+                glitches_by_epoch[g_int] = []
 
         ungated_ds: dict[int, tuple[dict[int, SFTBandSlice], dict[int, SFTBandSlice]]] = {}
         gated_ds: dict[int, tuple[dict[int, SFTBandSlice], dict[int, SFTBandSlice]]] = {}
@@ -533,8 +639,7 @@ class AnalyticCWSimulatorBackend:
                 seed * 1009 + pulsar.pulsar_id * 97 + (1 if detector is Detector.H1 else 2)
             )
 
-            for gps in gps_epochs:
-                g_int = int(gps)
+            for g_int in epoch_ints:
                 bin_indices, freqs, t_local, z_tmpl, dt, slice_offset, center_bin = (
                     self._synthesize_baseband_signal(
                         pulsar,
@@ -552,7 +657,6 @@ class AnalyticCWSimulatorBackend:
                     center_bin + np.arange(-(n_samples // 2), n_samples // 2, dtype=np.int64)
                 ).astype(np.float64) * df
 
-                # Template SFT (exact noiseless matched-filter template)
                 tmpl_fft = np.fft.fftshift(np.fft.fft(z_tmpl)) * dt
                 tmpl_slice = SFTBandSlice(
                     gps_epoch=g_int,
@@ -565,14 +669,13 @@ class AnalyticCWSimulatorBackend:
                     ),
                 )
 
-                # True signal in baseband time domain (applying any injected calibration bias)
                 if calibration_amp_bias == 0.0 and calibration_time_offset_us == 0.0:
                     z_true = z_tmpl
                 else:
                     phase_fac = amp_scale * complex(math.cos(phase_bias), math.sin(phase_bias))
                     z_true = z_tmpl * phase_fac
 
-                # Generate colored O4-scale complex Gaussian noise with exact SFT variance:
+                # Colored O4-scale complex Gaussian noise:
                 # Re(N_k), Im(N_k) ~ Normal(0, 0.5 * sqrt(Tsft) * ASD(f_k))
                 asd_full = model_o4_asd(full_fft_freqs)
                 sigma_re_im_full = 0.5 * math.sqrt(float(tsft_sec)) * asd_full
@@ -583,7 +686,6 @@ class AnalyticCWSimulatorBackend:
 
                 events = glitches_by_epoch[g_int]
                 if events:
-                    # Time-domain baseband RMS scale for realistic transient burst injection
                     sigma_t = float(np.sqrt(np.mean(np.abs(z_noise) ** 2)))
                     z_glitch = np.zeros(n_samples, dtype=np.complex128)
                     for ev in events:
@@ -595,11 +697,7 @@ class AnalyticCWSimulatorBackend:
                         z_glitch += (ev.amplitude_sigma * sigma_t) * envelope * carrier
 
                     z_ungated = z_true + z_noise + z_glitch
-                    w_gate = build_inverse_tukey_gate(
-                        t_local,
-                        events,
-                        taper_sec=gate_taper_sec,
-                    )
+                    w_gate = build_inverse_tukey_gate(t_local, events, taper_sec=gate_taper_sec)
                     z_gated = w_gate * z_ungated
 
                     duty = float(np.mean(w_gate))
@@ -615,7 +713,6 @@ class AnalyticCWSimulatorBackend:
                         g_fft[slice_offset : slice_offset + bin_indices.size], dtype=np.complex128
                     )
                 else:
-                    # Clean epoch: w_gate(t) == 1 identically -> Ungated and Gated are identical
                     duty_factors_all.append(1.0)
                     z_clean = z_true + z_noise
                     c_fft = np.fft.fftshift(np.fft.fft(z_clean)) * dt
@@ -673,10 +770,7 @@ class AnalyticCWSimulatorBackend:
         gate_taper_sec: float = 2.0,
         seed: int = 42,
     ) -> dict[int, tuple[dict[int, SFTBandSlice], dict[int, SFTBandSlice]]]:
-        """
-        Synthesize paired `(real_sfts, template_sfts)` for a single `GatingMode` using the
-        shared time-domain transient glitch & inverse-Tukey gating simulator.
-        """
+        """Synthesize paired `(real_sfts, template_sfts)` for a single `GatingMode`."""
         paired = self.simulate_paired_observation_datasets(
             pulsars,
             detector,
@@ -696,11 +790,12 @@ class AnalyticCWSimulatorBackend:
 
 class LALPulsarTemplateBackend:
     """
-    Production IGWN template synthesizer backed by `lalpulsar`.
+    Optional IGWN template synthesizer backed by `lalpulsar`.
 
-    - Isolated pulsars: synthesized directly in Python memory via `simulateCW.CWSimulator`.
-    - Binary pulsars: synthesized via `lalpulsar_Makefakedata_v5` with full Keplerian/
-      relativistic orbital modulation and loaded via `lalpulsar.LoadSFTs`.
+    - Isolated pulsars: synthesized in memory via `lalpulsar.simulateCW.CWSimulator`,
+      reading authoritative SFT metadata (`f0`, `deltaF`, `epoch`) from each generated SFT.
+    - Binary pulsars: synthesized via `lalpulsar_Makefakedata_v5` with full Keplerian and
+      relativistic barycentric timing and loaded via `lalpulsar.LoadSFTs`.
     """
 
     def __init__(
@@ -708,12 +803,16 @@ class LALPulsarTemplateBackend:
         earth_ephemeris: str | Path,
         sun_ephemeris: str | Path,
         dt_wf_sec: float = 1.0,
+        subprocess_timeout_sec: float = 120.0,
     ) -> None:
-        if dt_wf_sec <= 0.0:
-            raise ValueError(f"dt_wf_sec must be > 0, got {dt_wf_sec}")
+        if not math.isfinite(dt_wf_sec) or dt_wf_sec <= 0.0:
+            raise ValueError(f"dt_wf_sec must be finite and > 0, got {dt_wf_sec}")
+        if not math.isfinite(subprocess_timeout_sec) or subprocess_timeout_sec <= 0.0:
+            raise ValueError(f"subprocess_timeout_sec must be > 0, got {subprocess_timeout_sec}")
         self.earth_ephem = str(Path(earth_ephemeris).resolve())
         self.sun_ephem = str(Path(sun_ephemeris).resolve())
         self.dt_wf_sec = dt_wf_sec
+        self.subprocess_timeout_sec = subprocess_timeout_sec
 
     def synthesize_sft(
         self,
@@ -727,6 +826,8 @@ class LALPulsarTemplateBackend:
         narrowband_hz: float = 2.0,
     ) -> SFTBandSlice:
         """Dispatch to isolated in-memory `CWSimulator` or binary `Makefakedata_v5`."""
+        if tsft_sec <= 0:
+            raise ValueError(f"tsft_sec must be > 0, got {tsft_sec}")
         f_inst = pulsar.instantaneous_frequency(float(gps_epoch))
         f_lo = (f_inst - 0.5 * narrowband_hz) if min_freq_hz is None else min_freq_hz
         f_hi = (f_inst + 0.5 * narrowband_hz) if max_freq_hz is None else max_freq_hz
@@ -777,23 +878,36 @@ class LALPulsarTemplateBackend:
             sun_ephem_file=self.sun_ephem,
         )
 
-        full_freq = int(f_hi + 1)
-        df = 1.0 / float(tsft_sec)
-        freq_grid: NDArray[np.float64] = np.arange(0.0, float(full_freq), df, dtype=np.float64)
-
+        full_freq = int(math.ceil(f_hi)) + 1
         for sft_obj, _, _ in sim.get_sfts(full_freq, tsft_sec, noise_sqrt_Sh=0.0):
-            sft_len = len(sft_obj.data.data)
-            grid = freq_grid[:sft_len] if freq_grid.size > sft_len else freq_grid
+            data_arr = np.asarray(sft_obj.data.data, dtype=np.complex128)
+            sft_len = int(data_arr.size)
+            if sft_len == 0:
+                raise RuntimeError(f"CWSimulator returned an empty SFT at GPS epoch {gps_epoch}")
+            # Read authoritative SFT metadata whenever provided by LALSuite
+            sft_f0 = float(getattr(sft_obj, "f0", 0.0))
+            sft_df = float(getattr(sft_obj, "deltaF", 1.0 / float(tsft_sec)))
+            if not math.isfinite(sft_df) or sft_df <= 0.0:
+                raise RuntimeError(f"Invalid SFT deltaF={sft_df} from CWSimulator.")
+            sft_epoch_obj = getattr(sft_obj, "epoch", None)
+            sft_gps = (
+                int(sft_epoch_obj.gpsSeconds)
+                if sft_epoch_obj is not None and hasattr(sft_epoch_obj, "gpsSeconds")
+                else int(gps_epoch)
+            )
+            grid = sft_f0 + np.arange(sft_len, dtype=np.float64) * sft_df
             min_idx = find_closest_bin_index(grid, f_lo)
             max_idx = find_closest_bin_index(grid, f_hi)
-            raw = np.asarray(sft_obj.data.data[min_idx : max_idx + 1], dtype=np.complex128)
-            bins = np.arange(min_idx, max_idx + 1, dtype=np.int64)
+            if max_idx < min_idx:
+                min_idx, max_idx = max_idx, min_idx
+            start_bin = int(round(float(grid[min_idx]) / sft_df))
+            bins = np.arange(start_bin, start_bin + (max_idx - min_idx + 1), dtype=np.int64)
             return SFTBandSlice(
-                gps_epoch=int(gps_epoch),
-                tsft_sec=float(tsft_sec),
+                gps_epoch=sft_gps,
+                tsft_sec=float(round(1.0 / sft_df)),
                 bin_indices=bins,
                 frequencies_hz=grid[min_idx : max_idx + 1].copy(),
-                fourier_data=raw,
+                fourier_data=data_arr[min_idx : max_idx + 1].copy(),
             )
         raise RuntimeError(f"CWSimulator yielded no SFTs at GPS epoch {gps_epoch}")
 
@@ -809,11 +923,22 @@ class LALPulsarTemplateBackend:
     ) -> SFTBandSlice:
         import lalpulsar
 
-        assert pulsar.orbital is not None
-        band = max(f_hi - f_lo, 1.0 / tsft_sec)
+        if pulsar.orbital is None:
+            raise ValueError("Binary synthesis requires OrbitalParameters.")
+        if not Path(self.earth_ephem).is_file():
+            raise FileNotFoundError(f"Earth ephemeris file not found: {self.earth_ephem}")
+        if not Path(self.sun_ephem).is_file():
+            raise FileNotFoundError(f"Sun ephemeris file not found: {self.sun_ephem}")
+
+        band = max(f_hi - f_lo, 1.0 / float(tsft_sec))
         env = os.environ.copy()
         py_bin = os.path.dirname(sys.executable)
         env["PATH"] = py_bin + os.pathsep + env.get("PATH", "")
+        exe = shutil.which("lalpulsar_Makefakedata_v5", path=env["PATH"])
+        if exe is None:
+            raise FileNotFoundError(
+                "Executable 'lalpulsar_Makefakedata_v5' was not found on PATH."
+            )
 
         with tempfile.TemporaryDirectory(prefix="cw_bin_sft_") as tmp_dir:
             cfg_path = Path(tmp_dir) / "source.cfg"
@@ -839,7 +964,7 @@ class LALPulsarTemplateBackend:
             out_sft_dir = Path(tmp_dir) / "sfts"
             out_sft_dir.mkdir(parents=True, exist_ok=True)
             cmd = [
-                "lalpulsar_Makefakedata_v5",
+                exe,
                 "--duration",
                 str(tsft_sec),
                 "--ephemEarth",
@@ -861,19 +986,50 @@ class LALPulsarTemplateBackend:
                 "--injectionSources",
                 str(cfg_path),
             ]
-            res = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
+            try:
+                res = subprocess.run(
+                    cmd,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=self.subprocess_timeout_sec,
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise RuntimeError(
+                    f"lalpulsar_Makefakedata_v5 timed out after {self.subprocess_timeout_sec}s "
+                    f"at GPS {gps_epoch}"
+                ) from exc
             if res.returncode != 0:
                 raise RuntimeError(
-                    f"lalpulsar_Makefakedata_v5 failed at GPS {gps_epoch}: {res.stderr.strip()}"
+                    f"lalpulsar_Makefakedata_v5 exited with code {res.returncode} "
+                    f"at GPS {gps_epoch}: {res.stderr.strip()}"
+                )
+            sft_files = sorted(out_sft_dir.glob("*.sft"))
+            if not sft_files:
+                raise RuntimeError(
+                    f"lalpulsar_Makefakedata_v5 produced no .sft files at GPS {gps_epoch}."
                 )
             cat = lalpulsar.SFTdataFind(str(out_sft_dir / "*.sft"), None)
             loaded = lalpulsar.LoadSFTs(cat, -1, -1)
+            if loaded is None or loaded.length != 1:
+                n_got = 0 if loaded is None else int(loaded.length)
+                raise RuntimeError(
+                    f"Expected exactly 1 SFT from Makefakedata_v5 at GPS {gps_epoch}, got {n_got}."
+                )
             sft = loaded.data[0]
-            freqs = sft.f0 + np.arange(sft.data.length, dtype=np.float64) * sft.deltaF
-            start_bin = int(round(sft.f0 / sft.deltaF))
+            sft_df = float(sft.deltaF)
+            expected_df = 1.0 / float(tsft_sec)
+            if abs(sft_df - expected_df) > 1e-9 * expected_df:
+                raise RuntimeError(
+                    f"Makefakedata_v5 returned deltaF={sft_df} Hz != expected {expected_df} Hz."
+                )
+            sft_gps = int(sft.epoch.gpsSeconds)
+            freqs = float(sft.f0) + np.arange(sft.data.length, dtype=np.float64) * sft_df
+            start_bin = int(round(float(sft.f0) / sft_df))
             bins = np.arange(start_bin, start_bin + sft.data.length, dtype=np.int64)
             return SFTBandSlice(
-                gps_epoch=int(gps_epoch),
+                gps_epoch=sft_gps,
                 tsft_sec=float(tsft_sec),
                 bin_indices=bins,
                 frequencies_hz=freqs,
@@ -904,30 +1060,30 @@ def generate_synthetic_o4_catalog(seed: int = 2026) -> list[PulsarInjection]:
         780.2,
     ]
     catalog: list[PulsarInjection] = []
-    for pid, freq in enumerate(synthetic_freqs):
-        asd_at_f = float(model_o4_asd(freq))
-        h0 = float(asd_at_f * rng.uniform(0.32, 0.65))
-        cosi = float(rng.uniform(-0.92, 0.92))
-        f1dot = float(-(10.0 ** rng.uniform(-12.5, -9.8)))
+    for idx, f0 in enumerate(synthetic_freqs):
+        asd_f = float(model_o4_asd(f0))
+        h0 = float(asd_f * rng.uniform(0.32, 0.58))
+        cosi = float(rng.uniform(-0.85, 0.85))
+        f1dot = float(-10.0 ** rng.uniform(-13.0, -9.8))
         alpha = float(rng.uniform(0.0, 2.0 * math.pi))
-        delta = float(math.asin(rng.uniform(-0.9, 0.9)))
-        psi = float(rng.uniform(-math.pi / 4.0, math.pi / 4.0))
+        delta = float(rng.uniform(-1.1, 1.1))
+        psi = float(rng.uniform(-0.75, 0.75))
         phi0 = float(rng.uniform(0.0, 2.0 * math.pi))
 
         orbital: OrbitalParameters | None = None
-        if pid in (10, 11):
+        if idx >= 10:
             orbital = OrbitalParameters(
-                period_sec=float(rng.uniform(4.5, 19.0) * 3600.0),
-                asini_sec=float(rng.uniform(0.8, 4.2)),
-                t_asc_gps=ref_gps + float(rng.uniform(1000.0, 50000.0)),
-                eccentricity=0.0 if pid == 10 else 0.12,
-                argp_rad=0.35 if pid == 11 else 0.0,
+                period_sec=81_200.0 if idx == 10 else 64_800.0,
+                asini_sec=2.15 if idx == 10 else 1.45,
+                t_asc_gps=ref_gps + (12_000.0 if idx == 10 else 28_500.0),
+                eccentricity=0.0 if idx == 10 else 0.12,
+                argp_rad=0.4 if idx == 10 else 1.15,
             )
 
         catalog.append(
             PulsarInjection.from_h0_cosi(
-                pulsar_id=pid,
-                f0_hz=freq,
+                pulsar_id=idx,
+                f0_hz=f0,
                 f1dot_hz_per_s=f1dot,
                 ref_time_gps=ref_gps,
                 alpha_rad=alpha,
@@ -939,4 +1095,4 @@ def generate_synthetic_o4_catalog(seed: int = 2026) -> list[PulsarInjection]:
                 orbital=orbital,
             )
         )
-    return sorted(catalog, key=lambda p: p.pulsar_id)
+    return catalog

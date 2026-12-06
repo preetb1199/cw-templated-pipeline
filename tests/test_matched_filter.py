@@ -359,8 +359,14 @@ class TestTemplatedMatchedFilter:
         assert len(paired.glitched_epochs) >= 4
         assert 0.95 < paired.mean_gated_duty_factor < 1.0
 
-        res_u = [self.engine.analyze(*paired.ungated[p.pulsar_id], p) for p in catalog]
-        res_g = [self.engine.analyze(*paired.gated[p.pulsar_id], p) for p in catalog]
+        res_u = [
+            self.engine.analyze(*paired.ungated[p.pulsar_id], p, gating_mode=GatingMode.UNGATED)
+            for p in catalog
+        ]
+        res_g = [
+            self.engine.analyze(*paired.gated[p.pulsar_id], p, gating_mode=GatingMode.GATED)
+            for p in catalog
+        ]
         sum_u = EnsembleCalibrationSummary.from_results(Detector.H1, GatingMode.UNGATED, res_u)
         sum_g = EnsembleCalibrationSummary.from_results(Detector.H1, GatingMode.GATED, res_g)
 
@@ -391,7 +397,7 @@ class TestTemplatedMatchedFilter:
             frequencies_hz=tmpl.frequencies_hz + 0.05 * tmpl.delta_f_hz,
             fourier_data=tmpl.fourier_data.copy(),
         )
-        with pytest.raises(ValueError, match="frequency grid misalignment"):
+        with pytest.raises(ValueError, match="inconsistent with bin_indices / T_SFT"):
             self.engine.analyze({gps: drifted_freqs}, {gps: tmpl}, self.isolated_pulsar)
 
     def test_handles_non_finite_zero_power_and_insufficient_sidebands(self) -> None:

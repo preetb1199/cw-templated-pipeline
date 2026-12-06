@@ -16,11 +16,12 @@ Prepared narrowband shards are stored in a deterministic directory hierarchy:
             └── YYYY-MM-DD.npz
 ```
 
-Each `.npz` file is a standard ZIP-compressed NumPy archive written and loaded with `allow_pickle=False`.
-- **Keys:** `gps_<int>` (e.g., `gps_1368979218`), one entry per SFT GPS start timestamp.
+Each `.npz` file is a standard ZIP-compressed NumPy archive written and loaded with `allow_pickle=False` (duplicate ZIP member names are rejected as corrupt):
+- **Metadata member (optional, v1.1+):** `__meta__.npy` stores a `uint8` UTF-8 JSON byte vector containing `format_version` (`"1.1"`), `pulsar_id`, `pulsar_fingerprint`, `detector`, `gating_mode`, `tsft_sec`, `provenance`, and `backend`. Legacy shards without `__meta__.npy` remain readable.
+- **Epoch keys:** `gps_<int>` (e.g., `gps_1368979218`), one entry per SFT GPS start timestamp.
 - **Values:** 2D `float64` arrays of shape `(N_bins, 4)` with columns:
-  1. `col 0`: Integer DFT frequency bin index `b = round(f / df)`
-  2. `col 1`: Frequency coordinate `f_b` [Hz]
+  1. `col 0`: Exact non-negative integer DFT frequency bin index `b = round(f / df)` (non-integral or negative values are rejected)
+  2. `col 1`: Frequency coordinate `f_b = b / T_SFT` [Hz]
   3. `col 2`: Real part $\operatorname{Re}[\tilde{x}(f_b)]$ [strain $\cdot$ s]
   4. `col 3`: Imaginary part $\operatorname{Im}[\tilde{x}(f_b)]$ [strain $\cdot$ s]
 
@@ -62,7 +63,7 @@ Stored under `<segments_root>/<DET>/` (e.g., `segments/H1/2024_06_15_CWINJ_segme
 
 - **TSV (`tables/<DET>_<MODE>_table.tsv`):** Tab-separated table with columns `PulsarID`, `Kind`, `Freq_Hz`, `Injected_h0`, `Recovered_h0`, `Sigma_h0`, `Phase_rad`, `Sigma_Phase_rad`, `Frac_Diff`, `Sigma_Frac_Diff`, `Time_Offset_us`, `Sigma_Time_Offset_us`, `Recovered_SNR`, `Expected_SNR`, `N_SFTs`, `Low_SNR_Regime`.
 - **CSV (`tables/<DET>_<MODE>_table.csv`):** RFC 4180 comma-separated table with full double-precision scientific notation for downstream analysis scripts.
-- **JSON (`calibration_summary.json`):** Top-level keys:
-  - `metadata`: `pipeline_version`, `data_provenance`, `seed`, `tsft_seconds`, `sideband_ddof`, and simulation/run parameters.
-  - `ensembles`: Array of per-`(detector, gating_mode)` calibration summaries including weighted fractional amplitude bias, weighted timing offset, $\chi^2_\nu$ against zero bias and about fitted mean, and per-pulsar recovery records.
-- **HTML5 Portal (`index.html` + `pulsars/*.html`):** Self-contained static HTML using strictly relative asset links, portable across local directories and static web hosts.
+- **JSON (`calibration_summary.json`):** Strict RFC 8259 JSON (`allow_nan=False`, serializing mathematically undefined quantities such as phase at exact zero amplitude or $\chi^2_\nu$ about the mean for $N \le 1$ as `null`). Top-level keys:
+  - `metadata`: `schema_version` (`"1.1"`), `pipeline_version`, `provenance` (`"synthetic"` / `"observational"` / `"unknown"`), `data_provenance`, `seed`, `tsft_seconds`, `sideband_ddof`, and simulation/run parameters.
+  - `ensembles`: Array of per-`(detector, gating_mode)` calibration summaries including `included_amplitude_pulsar_ids`, `included_timing_pulsar_ids`, `excluded_timing_pulsar_ids`, `low_snr_pulsar_ids`, weighted fractional amplitude bias, weighted timing offset, $\chi^2_\nu$ against zero bias and about fitted mean, and per-pulsar recovery records (including `phase_defined` and `epoch_accounting`).
+- **HTML5 Portal (`index.html` + `pulsars/*.html`):** Self-contained, HTML-escaped static HTML using strictly relative asset links and explicit 3-state provenance banners, portable across local directories and static web hosts.

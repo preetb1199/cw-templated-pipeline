@@ -1,0 +1,216 @@
+{
+  "environment": {
+    "platform": "macOS-27.0.1-arm64-arm-64bit",
+    "machine": "arm64",
+    "processor": "arm",
+    "python_version": "3.12.8",
+    "numpy_version": "2.5.5",
+    "cpu_count": 8,
+    "mp_start_method": "spawn",
+    "thread_env": {
+      "OMP_NUM_THREADS": "unset",
+      "OPENBLAS_NUM_THREADS": "unset",
+      "MKL_NUM_THREADS": "unset",
+      "VECLIB_MAXIMUM_THREADS": "unset"
+    },
+    "process_peak_rss_mb": 507.62,
+    "seed": 2026,
+    "quick_mode": false
+  },
+  "ivw_accumulation": [
+    {
+      "n_epochs": 250,
+      "vectorized_ms": 0.033374992199242115,
+      "vectorized_iqr_ms": 0.007833004929125309,
+      "naive_ms": 1.9988750573247671,
+      "naive_iqr_ms": 0.03389548510313034,
+      "speedup": 59.89140148383789,
+      "equivalence_verified": true
+    },
+    {
+      "n_epochs": 1000,
+      "vectorized_ms": 0.056083896197378635,
+      "vectorized_iqr_ms": 0.005353998858481646,
+      "naive_ms": 12.54200004041195,
+      "naive_iqr_ms": 1.6302705043926835,
+      "speedup": 223.6292570735869,
+      "equivalence_verified": true
+    },
+    {
+      "n_epochs": 2500,
+      "vectorized_ms": 0.13445806689560413,
+      "vectorized_iqr_ms": 0.019916449673473835,
+      "naive_ms": 39.20316603034735,
+      "naive_iqr_ms": 4.242854018229991,
+      "speedup": 291.5642544584956,
+      "equivalence_verified": true
+    },
+    {
+      "n_epochs": 5000,
+      "vectorized_ms": 0.17016602214425802,
+      "vectorized_iqr_ms": 0.011041469406336546,
+      "naive_ms": 104.15141703560948,
+      "naive_iqr_ms": 10.180750454310328,
+      "speedup": 612.0576582986423,
+      "equivalence_verified": true
+    },
+    {
+      "n_epochs": 10000,
+      "vectorized_ms": 0.3644160460680723,
+      "vectorized_iqr_ms": 0.07602147525176406,
+      "naive_ms": 305.12316699605435,
+      "naive_iqr_ms": 19.772895495407283,
+      "speedup": 837.2934460165287,
+      "equivalence_verified": true
+    }
+  ],
+  "segment_containment": [
+    {
+      "n_queries": 200,
+      "n_segments": 1035,
+      "indexed_ms": 0.08074997458606958,
+      "indexed_iqr_ms": 0.2440624521113932,
+      "bruteforce_ms": 22.47812505811453,
+      "bruteforce_iqr_ms": 1.921396004036069,
+      "speedup": 278.3669613933513,
+      "equivalence_verified": true
+    },
+    {
+      "n_queries": 1000,
+      "n_segments": 1035,
+      "indexed_ms": 0.1498749479651451,
+      "indexed_iqr_ms": 0.07239601109176874,
+      "bruteforce_ms": 140.67945803981274,
+      "bruteforce_iqr_ms": 13.80327093647793,
+      "speedup": 938.6455838672193,
+      "equivalence_verified": true
+    },
+    {
+      "n_queries": 5000,
+      "n_segments": 1035,
+      "indexed_ms": 0.7051249267533422,
+      "indexed_iqr_ms": 0.11875055497512221,
+      "bruteforce_ms": 718.4319170191884,
+      "bruteforce_iqr_ms": 45.96645844867453,
+      "speedup": 1018.8718193910923,
+      "equivalence_verified": true
+    },
+    {
+      "n_queries": 15000,
+      "n_segments": 1035,
+      "indexed_ms": 1.508292043581605,
+      "indexed_iqr_ms": 0.30218809843063354,
+      "bruteforce_ms": 2267.7563750185072,
+      "bruteforce_iqr_ms": 517.3416044563055,
+      "speedup": 1503.526047670099,
+      "equivalence_verified": true
+    }
+  ],
+  "sft_scaling": [
+    {
+      "n_sfts": 24,
+      "matched_filter_ms": 12.43466604501009,
+      "matched_filter_iqr_ms": 2.708250016439706,
+      "ms_per_sft": 0.5181110852087537,
+      "peak_memory_mb": 0.1492328643798828
+    },
+    {
+      "n_sfts": 72,
+      "matched_filter_ms": 35.10858293157071,
+      "matched_filter_iqr_ms": 3.198479418642819,
+      "ms_per_sft": 0.4876192073829265,
+      "peak_memory_mb": 0.15824317932128906
+    },
+    {
+      "n_sfts": 160,
+      "matched_filter_ms": 61.769708059728146,
+      "matched_filter_iqr_ms": 12.839166505727917,
+      "ms_per_sft": 0.3860606753733009,
+      "peak_memory_mb": 0.1876392364501953
+    },
+    {
+      "n_sfts": 320,
+      "matched_filter_ms": 119.62812498677522,
+      "matched_filter_iqr_ms": 27.426375017967075,
+      "ms_per_sft": 0.37383789058367256,
+      "peak_memory_mb": 0.26130104064941406
+    }
+  ],
+  "waveform_synthesis": [
+    {
+      "kind": "isolated",
+      "n_sfts": 40,
+      "total_ms": 368.4092500479892,
+      "iqr_ms": 9.149583522230387,
+      "ms_per_sft": 9.21023125119973,
+      "sfts_per_sec": 108.57490683197986
+    },
+    {
+      "kind": "eccentric_binary",
+      "n_sfts": 40,
+      "total_ms": 495.2979169320315,
+      "iqr_ms": 115.08172901812941,
+      "ms_per_sft": 12.382447923300788,
+      "sfts_per_sec": 80.75947552488718
+    }
+  ],
+  "parallel_scaling": [
+    {
+      "workers": 1,
+      "n_pulsars": 12,
+      "n_sfts_per_pulsar": 64,
+      "wall_time_s": 0.27745387505274266,
+      "wall_time_iqr_s": 0.042081666993908584,
+      "speedup_vs_serial": 1.0,
+      "equivalence_verified": true
+    },
+    {
+      "workers": 2,
+      "n_pulsars": 12,
+      "n_sfts_per_pulsar": 64,
+      "wall_time_s": 1.0974483330501243,
+      "wall_time_iqr_s": 0.029572374536655843,
+      "speedup_vs_serial": 0.2528172549878668,
+      "equivalence_verified": true
+    },
+    {
+      "workers": 4,
+      "n_pulsars": 12,
+      "n_sfts_per_pulsar": 64,
+      "wall_time_s": 1.0892162090167403,
+      "wall_time_iqr_s": 0.04299747955519706,
+      "speedup_vs_serial": 0.254728007860998,
+      "equivalence_verified": true
+    }
+  ],
+  "pulsar_scaling": [
+    {
+      "n_pulsars": 2,
+      "n_sfts_per_pulsar": 64,
+      "wall_time_ms": 28.4501250134781,
+      "wall_time_iqr_ms": 0.4063330125063658,
+      "ms_per_pulsar": 14.22506250673905
+    },
+    {
+      "n_pulsars": 4,
+      "n_sfts_per_pulsar": 64,
+      "wall_time_ms": 66.72862498089671,
+      "wall_time_iqr_ms": 6.139750010333955,
+      "ms_per_pulsar": 16.682156245224178
+    },
+    {
+      "n_pulsars": 8,
+      "n_sfts_per_pulsar": 64,
+      "wall_time_ms": 163.0775419762358,
+      "wall_time_iqr_ms": 30.515313032083213,
+      "ms_per_pulsar": 20.384692747029476
+    },
+    {
+      "n_pulsars": 12,
+      "n_sfts_per_pulsar": 64,
+      "wall_time_ms": 277.3789999773726,
+      "wall_time_iqr_ms": 22.956958506256342,
+      "ms_per_pulsar": 23.11491666478105
+    }
+  ]
+}

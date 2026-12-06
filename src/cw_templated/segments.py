@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import logging
 import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -11,6 +12,8 @@ from typing import Any, Literal, TypeVar
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
+
+logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
@@ -30,11 +33,42 @@ class SegmentIndex:
 
     Replaces O(N * M) linear scans across thousands of daily segment rows with
     sorted interval merging (`O(M log M)`) + binary search (`numpy.searchsorted`).
+    Direct construction validates sorted, disjoint, finite intervals with `starts < ends`.
     """
 
     starts: NDArray[np.float64]
     ends: NDArray[np.float64]
     strict_bounds: bool = False
+
+    def __post_init__(self) -> None:
+        s = np.array(self.starts, dtype=np.float64, copy=True)
+        e = np.array(self.ends, dtype=np.float64, copy=True)
+        if s.ndim != 1 or e.ndim != 1 or s.size != e.size:
+            raise ValueError(
+                f"SegmentIndex starts {s.shape} and ends {e.shape} must be equal-length 1D arrays."
+            )
+        if s.size > 0:
+            if not (np.all(np.isfinite(s)) and np.all(np.isfinite(e))):
+                raise ValueError("SegmentIndex intervals must be strictly finite.")
+            if np.any(e <= s):
+                raise ValueError("Every SegmentIndex interval must satisfy end > start.")
+            if s.size > 1:
+                if self.strict_bounds:
+                    if np.any(s[1:] < e[:-1]):
+                        raise ValueError(
+                            "Directly constructed SegmentIndex intervals must be sorted and "
+                            "non-overlapping (use SegmentIndex.from_intervals to coalesce)."
+                        )
+                else:
+                    if np.any(s[1:] <= e[:-1]):
+                        raise ValueError(
+                            "Directly constructed SegmentIndex intervals must be sorted and "
+                            "strictly disjoint (use SegmentIndex.from_intervals to coalesce)."
+                        )
+        s.setflags(write=False)
+        e.setflags(write=False)
+        object.__setattr__(self, "starts", s)
+        object.__setattr__(self, "ends", e)
 
     @classmethod
     def from_intervals(
@@ -83,8 +117,6 @@ class SegmentIndex:
         for s, e in sorted_arr[1:]:
             s_f = float(s)
             e_f = float(e)
-            # When strict_bounds=True (open containment s < t and t + Tsft < e), only coalesce
-            # strictly overlapping segments; otherwise coalesce abutting segments as well.
             can_merge = (s_f < merged_ends[-1]) if strict_bounds else (s_f <= merged_ends[-1])
             if can_merge:
                 if e_f > merged_ends[-1]:
@@ -105,13 +137,32 @@ class SegmentIndex:
         segment_file: str | Path,
         *,
         strict_bounds: bool = False,
+        missing_ok: bool = True,
+        strict: bool = False,
     ) -> SegmentIndex:
         """Load a single two-column GPS segment text file (`start_gps end_gps`)."""
         path = Path(segment_file)
-        if not path.is_file() or path.stat().st_size == 0:
+        if not path.is_file():
+            if not missing_ok or strict:
+                raise FileNotFoundError(f"Segment file not found: {path}")
+            logger.warning("Segment file missing (returning empty index): %s", path)
             return cls.from_intervals([], strict_bounds=strict_bounds)
-        loaded = np.loadtxt(path, dtype=np.float64, ndmin=2)
-        if loaded.size < 2:
+        if path.stat().st_size == 0:
+            return cls.from_intervals([], strict_bounds=strict_bounds)
+        try:
+            loaded = np.loadtxt(path, dtype=np.float64, ndmin=2)
+        except ValueError as exc:
+            if strict:
+                raise ValueError(f"Malformed segment file {path}: {exc}") from exc
+            logger.warning("Skipping malformed segment file %s: %s", path, exc)
+            return cls.from_intervals([], strict_bounds=strict_bounds)
+        if loaded.size == 0:
+            return cls.from_intervals([], strict_bounds=strict_bounds)
+        if loaded.shape[1] < 2:
+            msg = f"Segment file {path} has {loaded.shape[1]} column(s); expected >= 2."
+            if strict:
+                raise ValueError(msg)
+            logger.warning("%s", msg)
             return cls.from_intervals([], strict_bounds=strict_bounds)
         return cls.from_intervals(loaded[:, :2], strict_bounds=strict_bounds)
 
@@ -123,10 +174,15 @@ class SegmentIndex:
         start_date: datetime.date | None = None,
         end_date: datetime.date | None = None,
         strict_bounds: bool = False,
+        missing_ok: bool = True,
+        strict: bool = False,
     ) -> SegmentIndex:
         """Load two-column GPS segment text files (`[start_gps, end_gps]`) from a directory."""
         seg_path = Path(segments_dir)
         if not seg_path.is_dir():
+            if not missing_ok or strict:
+                raise FileNotFoundError(f"Segments directory not found: {seg_path}")
+            logger.warning("Segments directory missing (returning empty index): %s", seg_path)
             return cls.from_intervals([], strict_bounds=strict_bounds)
 
         chunks: list[NDArray[np.float64]] = []
@@ -136,15 +192,30 @@ class SegmentIndex:
             if start_date is not None or end_date is not None:
                 maybe_date = _extract_date_prefix(txt_file.name)
                 if maybe_date is not None:
-                    if start_date is not None and maybe_date < start_date:
+                    # Include +/- 1 day margin so segments spanning UTC midnight are retained
+                    margin = datetime.timedelta(days=1)
+                    if start_date is not None and maybe_date < (start_date - margin):
                         continue
-                    if end_date is not None and maybe_date > end_date:
+                    if end_date is not None and maybe_date > (end_date + margin):
                         continue
             try:
                 loaded = np.loadtxt(txt_file, dtype=np.float64, ndmin=2)
-                if loaded.size >= 2 and loaded.shape[1] >= 2:
-                    chunks.append(loaded[:, :2])
-            except ValueError:
+                if loaded.size == 0:
+                    continue
+                if loaded.shape[1] < 2:
+                    msg = (
+                        f"Malformed segment file {txt_file}: expected >= 2 columns, "
+                        f"got {loaded.shape[1]}"
+                    )
+                    if strict:
+                        raise ValueError(msg)
+                    logger.warning("%s", msg)
+                    continue
+                chunks.append(loaded[:, :2])
+            except ValueError as exc:
+                if strict:
+                    raise ValueError(f"Malformed segment file {txt_file}: {exc}") from exc
+                logger.warning("Skipping malformed segment file %s: %s", txt_file, exc)
                 continue
 
         if not chunks:

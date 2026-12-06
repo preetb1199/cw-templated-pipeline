@@ -69,7 +69,9 @@ def _run_mc_ensemble(
     z_cos = np.empty(n_trials, dtype=np.float64)
     z_sin = np.empty(n_trials, dtype=np.float64)
     z_phase = np.empty(n_trials, dtype=np.float64)
-    snr_early = np.empty(n_trials, dtype=np.float64)
+    # Expected diurnal-weighted template-norm scaling across the exact epoch grid
+    n_day = n_epochs // 2  # 12 epochs * 7200s = 24h (one full diurnal cycle)
+    snr_day1 = np.empty(n_trials, dtype=np.float64)
     snr_final = np.empty(n_trials, dtype=np.float64)
 
     for trial in range(n_trials):
@@ -90,10 +92,10 @@ def _run_mc_ensemble(
         z_cos[trial] = (res.h0_cos_cum[-1] - pulsar.h0) / res.sigma_h0_cos_cum[-1]
         z_sin[trial] = (res.h0_sin_cum[-1] - 0.0) / res.sigma_h0_sin_cum[-1]
         z_phase[trial] = wrap_phase_rad(res.final_phase_rad - 0.0) / res.final_sigma_phase_rad
-        snr_early[trial] = float(res.expected_snr_cum[max(0, n_epochs // 4 - 1)])
+        snr_day1[trial] = float(res.expected_snr_cum[max(0, n_day - 1)])
         snr_final[trial] = float(res.expected_snr_cum[-1])
 
-    return z_cos, z_sin, z_phase, snr_early, snr_final
+    return z_cos, z_sin, z_phase, snr_day1, snr_final
 
 
 @pytest.mark.slow
@@ -124,9 +126,9 @@ def test_monte_carlo_finite_sideband_and_asymptotic_calibration() -> None:
         cov_2s = float(np.mean(np.abs(z_arr) <= 2.0))
         assert 0.76 <= cov_2s <= 0.96
 
-    # Coherent SNR scaling from N=6 to N=24 (ideal sqrt(4) = 2.0)
+    # Coherent SNR scaling across full diurnal cycles (N=12 -> N=24): ideal sqrt(2) ~= 1.414
     snr_ratio = float(np.mean(snr_final / snr_early))
-    assert 1.6 <= snr_ratio <= 2.4
+    assert 1.25 <= snr_ratio <= 1.60
 
     # Regime 2: Large-sideband K=25 (nu = 49) -> near-ideal N(0, 1) pulls
     z_cos_25, z_sin_25, z_ph_25, _, _ = _run_mc_ensemble(

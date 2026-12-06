@@ -8,7 +8,7 @@ This audit document records the exact origin, license, category, original plotti
 
 ### A. Published LIGO O4a Research Results (`docs/assets/published_results/`)
 
-All files below were extracted losslessly at native resolution from the peer-reviewed Gold Open Access Version of Record of **P. Baxi et al., *Class. Quantum Grav.* 43 (2026) 135019** ([DOI: 10.1088/1361-6382/ae7adb](https://doi.org/10.1088/1361-6382/ae7adb)) under **CC BY 4.0** (`© 2026 The Author(s). Published by IOP Publishing Ltd`). No scientific pixels, data points, error bars, or axis values were altered.
+All files below were extracted losslessly at native resolution from the peer-reviewed Gold Open Access Version of Record of **P. Baxi et al., *Class. Quantum Grav.* 43 (2026) 135019** ([DOI: 10.1088/1361-6382/ae7adb](https://doi.org/10.1088/1361-6382/ae7adb)) under **CC BY 4.0** (`© 2026 The Author(s). Published by IOP Publishing Ltd`; dedicated license notice at [`docs/assets/published_results/LICENSE_CC_BY_4.0.md`](assets/published_results/LICENSE_CC_BY_4.0.md)). No scientific pixels, data points, error bars, or axis values were altered.
 
 | Repository Asset | Paper Ref. | Category | Original Research Workflow | Refactored Package Equivalent (`src/cw_templated/`) | Reproducibility Status |
 | :--- | :---: | :--- | :--- | :--- | :--- |

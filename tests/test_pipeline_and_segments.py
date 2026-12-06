@@ -101,6 +101,7 @@ class TestSegmentIndex:
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            (root / "2024_05_28_segs.txt").write_text("5000 9000\n", encoding="utf-8")
             (root / "2024_06_01_segs.txt").write_text("10000 15000\n", encoding="utf-8")
             (root / "2024_06_05_segs.txt").write_text("20000 25000\n", encoding="utf-8")
             (root / "empty.txt").write_text("", encoding="utf-8")
@@ -108,13 +109,16 @@ class TestSegmentIndex:
             single = SegmentIndex.from_file(root / "2024_06_01_segs.txt")
             assert single.n_segments == 1
 
+            # +/- 1-day boundary margin preserves midnight-crossing segments from 2024-06-01
+            # while excluding older files such as 2024-05-28.
             filtered = SegmentIndex.from_directory(
                 root,
                 start_date=datetime.date(2024, 6, 2),
                 end_date=datetime.date(2024, 6, 10),
             )
-            assert filtered.n_segments == 1
-            assert filtered.starts[0] == pytest.approx(20_000.0)
+            assert filtered.n_segments == 2
+            assert filtered.starts[0] == pytest.approx(10_000.0)
+            assert filtered.starts[1] == pytest.approx(20_000.0)
 
 
 class TestArchiveAndParallelPipeline:

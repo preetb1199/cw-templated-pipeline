@@ -7,34 +7,42 @@ For each Short Fourier Transform (SFT) epoch `n` of duration `T_SFT`, let
 `x_n(b)` denote the complex narrowband detector spectrum and `h_n(b)` denote the
 phase-coherent noiseless signal template generated at reference strain `h0_inj`.
 
-1. **Frequency-Grid Alignment & Input Validation**:
-   Verify that `x_n` and `h_n` share identical array lengths, integer DFT bin
-   indices, aligned frequencies (within `freq_alignment_tol_bins * df`), and
-   strictly finite complex entries.
+1. **Frequency-Grid Integrity & Input Validation**:
+   Verify that `x_n` and `h_n` share identical array lengths, strictly increasing
+   finite frequencies, contiguous unique non-negative integer DFT bin indices
+   consistent with `f_b = b / T_SFT`, matching SFT durations and GPS epochs,
+   aligned real/template frequency coordinates (within `freq_alignment_tol_bins * df`),
+   and strictly finite complex entries.
 
-2. **Adaptive Spectral Support**:
-   Find the minimal contiguous bin window `[b_min, b_max]` around
-   `argmax_b |h_n(b)|^2` capturing at least a fraction `eta` (default 99%) of
-   the template's narrowband spectral power in `O(B_band)` time.
+2. **Greedy Peak-Centered Adaptive Spectral Support**:
+   Starting from `argmax_b |h_n(b)|^2`, greedily expand `[b_min, b_max]` one bin
+   left or right (choosing the larger adjacent neighbor) until capturing at least
+   a fraction `eta` (default 99%) of the template's narrowband spectral power in
+   `O(B_band)` time. Preserves the exact peak-centered algorithm of the operational
+   O4 analysis (not guaranteed minimum-width for arbitrary multimodal spectra).
 
 3. **Zero-Lag Matched Filter & Normalization**:
    With Fourier window normalization `w = 2 / T_SFT`:
      `P_{0,n} = w^2 * sum_{b=b_min..b_max} conj(h_n(b)) * x_n(b)`
      `Lambda_n = (w^2 / h0_inj^2) * sum_{b=b_min..b_max} |h_n(b)|^2`
 
-4. **Off-Source Sliding-Sideband PSD Estimation**:
-   Evaluate cross-correlations `P_{k,n}` across `2K` disjoint adjacent frequency
+4. **Off-Source Sliding-Sideband Noise Estimation**:
+   Evaluate cross-correlations `P_{k,n}` across up to `2K` disjoint adjacent frequency
    shifts `b -> b + k * (b_max - b_min + 1)` for `k in {-K..-1, +1..+K}` to
-   empirically estimate local non-stationary detector noise `sigma_{cos,n}` and
-   `sigma_{sin,n}` (defaulting to unbiased `ddof=1`; `ddof=0` reproduces the
-   NumPy default used in the original O4 analysis script).
+   empirically estimate local detector noise `sigma_{cos,n}` and `sigma_{sin,n}`
+   (defaulting to `ddof=1` sample std; `ddof=0` reproduces the NumPy default used
+   in the original O4 analysis script). Note that while `s^2` with `ddof=1` is an
+   unbiased estimator of variance, `sqrt(s^2)` carries a small downward Jensen bias
+   `c_4(nu) < 1` relative to `sigma`.
 
 5. **O(N) Inverse-Variance Coherent Quadrature Accumulation**:
    Accumulate in-phase (`h0_cos`) and quadrature (`h0_sin`) strain components
-   across all `N` epochs via vectorized inverse-variance weighting (`numpy.cumsum`).
-   Total complexity is `O(N * (B_band + B_supp * K))` for per-epoch spectral
-   processing plus `O(N)` for cumulative combination (replacing `O(N^2)` repeated
-   prefix re-summation).
+   across all `N` epochs via median-rescaled vectorized inverse-variance weighting
+   (`numpy.cumsum`). When recovered amplitude `h0 = hypot(h0_cos, h0_sin)` is
+   identically zero (or underflows so phase is unidentifiable), phase and its
+   uncertainty are explicitly reported as `NaN` rather than fabricating `0 +/- 0`,
+   while `sigma_h0` falls back to the strictly positive quadrature RMS noise scale
+   `sqrt(0.5 * (sigma_cos^2 + sigma_sin^2))`.
 """
 
 from __future__ import annotations
@@ -57,7 +65,7 @@ from cw_templated.models import (
 
 logger = logging.getLogger(__name__)
 
-# Numerical safety floor for exact noiseless verification tests
+# Numerical safety floor for exact noiseless synthetic verification tests
 _SIGMA_FLOOR = 1e-60
 
 
@@ -65,8 +73,13 @@ def find_spectral_support(
     signal_power: NDArray[np.float64], threshold: float = 0.99
 ) -> tuple[int, int]:
     """
-    Identify the contiguous bin interval `[min_bin, max_bin]` around the spectral peak
-    capturing at least `threshold` fraction of total template power in `O(B)` time.
+    Identify the contiguous bin interval `[min_bin, max_bin]` via greedy peak-centered
+    expansion capturing at least `threshold` fraction of total template power in `O(B)` time.
+
+    Note: Matches the operational O4 greedy peak-centered algorithm. For unimodal
+    narrowband CW peaks this closely tracks the minimal-width support, though for
+    arbitrary asymmetric or multimodal spectra greedy expansion is not guaranteed to
+    return the global minimum-width contiguous interval.
     """
     if signal_power.ndim != 1 or signal_power.size == 0:
         raise ValueError("signal_power must be a non-empty 1D array.")
@@ -112,20 +125,65 @@ def find_spectral_support(
 
 
 def _extract_grid_and_spectrum(
+    gps: int,
     entry: SFTBandSlice | NDArray[np.float64],
+    *,
+    expected_tsft_sec: float,
+    role: str,
 ) -> tuple[NDArray[np.int64], NDArray[np.float64], NDArray[np.complex128]]:
-    """Extract `(bin_indices, frequencies_hz, fourier_data)` from slice or `(N, 4)` array."""
+    """Extract and validate `(bin_indices, frequencies_hz, fourier_data)` from slice or array."""
     if isinstance(entry, SFTBandSlice):
+        if entry.gps_epoch != int(gps):
+            raise ValueError(
+                f"Epoch {gps}: {role} SFTBandSlice embedded gps_epoch ({entry.gps_epoch}) "
+                f"does not match mapping key ({gps})."
+            )
+        if abs(entry.tsft_sec - expected_tsft_sec) > 1e-9 * max(1.0, expected_tsft_sec):
+            raise ValueError(
+                f"Epoch {gps}: {role} SFT duration ({entry.tsft_sec} s) does not match "
+                f"configured tsft_seconds ({expected_tsft_sec} s)."
+            )
         return entry.bin_indices, entry.frequencies_hz, entry.fourier_data
-    arr = np.asarray(entry, dtype=np.float64)
-    if arr.ndim != 2 or arr.shape[1] != 4:
-        raise ValueError(f"Expected SFTBandSlice or (N, 4) array, got shape {arr.shape}")
-    if arr.shape[0] == 0:
-        raise ValueError("SFT spectrum array must contain at least one frequency bin.")
-    bins = np.rint(arr[:, 0]).astype(np.int64)
-    freqs = arr[:, 1].astype(np.float64, copy=False)
-    spec = (arr[:, 2] + 1j * arr[:, 3]).astype(np.complex128)
-    return bins, freqs, spec
+    slc = SFTBandSlice.from_four_column_array(
+        int(gps), np.asarray(entry, dtype=np.float64), tsft_sec=expected_tsft_sec
+    )
+    return slc.bin_indices, slc.frequencies_hz, slc.fourier_data
+
+
+def _validate_single_grid(
+    gps: int,
+    bins: NDArray[np.int64],
+    freqs: NDArray[np.float64],
+    *,
+    df_hz: float,
+    tol_bins: float,
+    role: str,
+) -> None:
+    """Validate internal integrity of a single narrowband DFT frequency grid."""
+    if not np.all(np.isfinite(freqs)):
+        raise ValueError(f"Epoch {gps}: {role} spectrum contains non-finite frequencies.")
+    if np.any(bins < 0):
+        raise ValueError(f"Epoch {gps}: {role} spectrum contains negative DFT bin indices.")
+    if bins.size > 1:
+        expected_bins = bins[0] + np.arange(bins.size, dtype=np.int64)
+        if not np.array_equal(bins, expected_bins):
+            raise ValueError(
+                f"Epoch {gps}: {role} DFT bin indices must be strictly contiguous and unique."
+            )
+        if not np.all(np.diff(freqs) > 0.0):
+            raise ValueError(
+                f"Epoch {gps}: {role} frequency coordinates must be strictly increasing."
+            )
+    # Verify frequency consistency with integer bin indices and SFT resolution df = 1 / T_SFT
+    expected_freqs = bins.astype(np.float64) * df_hz
+    max_freq_scale = max(1.0, float(np.max(np.abs(expected_freqs))))
+    grid_atol = max(tol_bins * df_hz, 1e-9 * max_freq_scale)
+    max_grid_err = float(np.max(np.abs(freqs - expected_freqs)))
+    if max_grid_err > grid_atol:
+        raise ValueError(
+            f"Epoch {gps}: {role} frequency coordinates are inconsistent with "
+            f"bin_indices / T_SFT (max error {max_grid_err:.3e} Hz > {grid_atol:.3e} Hz)."
+        )
 
 
 def _validate_frequency_grid_alignment(
@@ -138,14 +196,16 @@ def _validate_frequency_grid_alignment(
     df_hz: float,
     tol_bins: float,
 ) -> None:
-    """Ensure real and template narrowband SFTs lie on the exact same DFT frequency grid."""
+    """Ensure both grids are internally valid and lie on the exact same DFT frequency grid."""
+    _validate_single_grid(gps, real_bins, real_freqs, df_hz=df_hz, tol_bins=tol_bins, role="real")
+    _validate_single_grid(
+        gps, tmpl_bins, tmpl_freqs, df_hz=df_hz, tol_bins=tol_bins, role="template"
+    )
     if real_freqs.shape != tmpl_freqs.shape:
         raise ValueError(
             f"Epoch {gps}: real spectrum length {real_freqs.size} != "
             f"template spectrum length {tmpl_freqs.size}"
         )
-    if not (np.all(np.isfinite(real_freqs)) and np.all(np.isfinite(tmpl_freqs))):
-        raise ValueError(f"Epoch {gps}: non-finite frequency coordinates detected.")
     if not np.array_equal(real_bins, tmpl_bins):
         raise ValueError(
             f"Epoch {gps}: DFT bin index mismatch between real "
@@ -159,6 +219,101 @@ def _validate_frequency_grid_alignment(
             f"Epoch {gps}: frequency grid misalignment of {max_diff:.3e} Hz "
             f"exceeds tolerance {freq_atol:.3e} Hz ({tol_bins} bins)."
         )
+
+
+def _cumulative_ivw(
+    vals: NDArray[np.float64],
+    sigmas: NDArray[np.float64],
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """
+    Compute cumulative inverse-variance weighted means and 1-sigma uncertainties in O(N).
+
+    Uses median-rescaled `cumsum` on the fast path, and falls back to exact prefix
+    log-sum-exp normalization whenever extreme heteroscedastic spread (> ~1e150) would
+    otherwise overflow or underflow `cumsum` to zero.
+    """
+    scale = float(np.median(sigmas))
+    with np.errstate(over="ignore", under="ignore"):
+        norm_w = np.square(scale / sigmas)
+    cum_w = np.cumsum(norm_w)
+    if np.all(np.isfinite(norm_w)) and np.all(np.isfinite(cum_w)) and np.all(cum_w > 0.0):
+        best = np.cumsum(vals * norm_w) / cum_w
+        sig_best = scale / np.sqrt(cum_w)
+        return (
+            np.asarray(best, dtype=np.float64),
+            np.asarray(sig_best, dtype=np.float64),
+        )
+
+    # Exact overflow/underflow-safe prefix accumulation via running min-sigma rescaling
+    n = vals.size
+    best = np.empty(n, dtype=np.float64)
+    sig_best = np.empty(n, dtype=np.float64)
+    running_min = float(sigmas[0])
+    w_acc = 0.0
+    wv_acc = 0.0
+    for idx in range(n):
+        s_i = float(sigmas[idx])
+        v_i = float(vals[idx])
+        if s_i < running_min:
+            rescale = (s_i / running_min) ** 2
+            w_acc *= rescale
+            wv_acc *= rescale
+            running_min = s_i
+        w_i = (running_min / s_i) ** 2
+        w_acc += w_i
+        wv_acc += w_i * v_i
+        best[idx] = wv_acc / w_acc
+        sig_best[idx] = running_min / math.sqrt(w_acc)
+    return best, sig_best
+
+
+def _propagate_amplitude_and_phase(
+    x: NDArray[np.float64],
+    sx: NDArray[np.float64],
+    y: NDArray[np.float64],
+    sy: NDArray[np.float64],
+) -> tuple[
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+]:
+    """
+    Propagate quadrature estimates `(x, y)` and 1-sigma errors `(sx, sy)` into
+    `(h0, sigma_h0, phase_rad, sigma_phase_rad)` using scale-normalized unit vectors.
+
+    Physical identifiability policy:
+      - When `r = hypot(x, y) == 0.0`, phase is mathematically and physically undefined;
+        `phase_rad` and `sigma_phase_rad` are explicitly set to `NaN` (never `0 +/- 0`).
+      - For `r == 0.0`, `sigma_h0` uses the strictly positive quadrature RMS noise scale
+        `sqrt(0.5 * (sx^2 + sy^2))` so `SNR = r / sigma_h0 = 0.0` and `expected_SNR`
+        remains finite and well-defined.
+      - First-order linearized propagation is asymptotically valid at moderate/high SNR;
+        at low SNR (`SNR < 3.0`), `PulsarRecoverySeries.low_snr_regime` flags potential
+        Ricean amplitude bias and non-Gaussian phase error intervals.
+    """
+    r = np.hypot(x, y)
+    zero_mask = r <= 0.0
+    r_safe = np.where(zero_mask, 1.0, r)
+    ux = np.where(zero_mask, 0.0, x / r_safe)
+    uy = np.where(zero_mask, 0.0, y / r_safe)
+
+    rms_noise = np.sqrt(0.5 * (np.square(sx) + np.square(sy)))
+    sigma_h0_lin = np.hypot(ux * sx, uy * sy)
+    sigma_h0 = np.where(zero_mask | (sigma_h0_lin <= 0.0), rms_noise, sigma_h0_lin)
+
+    phase_raw = np.arctan2(y, x)
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        sigma_phase_raw = np.hypot(ux * sy, uy * sx) / r_safe
+    phase_invalid = zero_mask | ~np.isfinite(sigma_phase_raw) | (sigma_phase_raw <= 0.0)
+    phase_rad = np.where(phase_invalid, np.nan, phase_raw)
+    sigma_phase_rad = np.where(phase_invalid, np.nan, sigma_phase_raw)
+    return (
+        np.asarray(r, dtype=np.float64),
+        np.asarray(sigma_h0, dtype=np.float64),
+        np.asarray(phase_rad, dtype=np.float64),
+        np.asarray(sigma_phase_rad, dtype=np.float64),
+    )
 
 
 class TemplatedMatchedFilter:
@@ -176,6 +331,7 @@ class TemplatedMatchedFilter:
         detector: Detector = Detector.H1,
         gating_mode: GatingMode = GatingMode.UNGATED,
         skip_invalid_epochs: bool = False,
+        n_segment_excluded: int = 0,
     ) -> PulsarRecoverySeries:
         """
         Execute coherent templated matched filtering across all overlapping GPS epochs.
@@ -192,13 +348,19 @@ class TemplatedMatchedFilter:
             When `False` (default), raise `ValueError` immediately on any malformed,
             misaligned, non-finite, or zero-power epoch. When `True`, log a warning,
             record the epoch in `skipped_epochs`, and continue with remaining valid epochs.
+        n_segment_excluded:
+            Optional count of epochs excluded upstream by active science-segment filtering.
 
         Complexity
         ----------
         - Per-epoch spectral processing: `O(N * (B_band + B_supp * K))`
         - Cumulative inverse-variance combination: `O(N)` via `numpy.cumsum`
         """
-        common_epochs = sorted(set(real_sfts.keys()) & set(template_sfts.keys()))
+        real_keys = set(real_sfts.keys())
+        tmpl_keys = set(template_sfts.keys())
+        common_epochs = sorted(real_keys & tmpl_keys)
+        n_missing_real = len(tmpl_keys - real_keys)
+        n_missing_tmpl = len(real_keys - tmpl_keys)
         if not common_epochs:
             raise ValueError(
                 f"No overlapping GPS epochs between real ({len(real_sfts)}) "
@@ -232,8 +394,12 @@ class TemplatedMatchedFilter:
 
         for gps in common_epochs:
             try:
-                real_bins, real_freqs, real_spec = _extract_grid_and_spectrum(real_sfts[gps])
-                tmpl_bins, tmpl_freqs, tmpl_spec = _extract_grid_and_spectrum(template_sfts[gps])
+                real_bins, real_freqs, real_spec = _extract_grid_and_spectrum(
+                    gps, real_sfts[gps], expected_tsft_sec=tsft_f, role="real"
+                )
+                tmpl_bins, tmpl_freqs, tmpl_spec = _extract_grid_and_spectrum(
+                    gps, template_sfts[gps], expected_tsft_sec=tsft_f, role="template"
+                )
 
                 _validate_frequency_grid_alignment(
                     gps,
@@ -250,7 +416,7 @@ class TemplatedMatchedFilter:
                 if not np.all(np.isfinite(tmpl_spec)):
                     raise ValueError(f"Epoch {gps}: template spectrum contains non-finite values.")
 
-                # 1. Locate contiguous 99%-power frequency support of the template SFT
+                # 1. Locate greedy peak-centered 99%-power frequency support
                 signal_power = np.real(tmpl_spec) ** 2 + np.imag(tmpl_spec) ** 2
                 total_tmpl_power = float(np.sum(signal_power))
                 min_idx, max_idx = find_spectral_support(signal_power, threshold=threshold)
@@ -270,7 +436,7 @@ class TemplatedMatchedFilter:
 
                 p0 = complex(np.dot(tmpl_conj, real_spec[min_idx : max_idx + 1])) * win_fac_sq
 
-                # 3. Evaluate 2K off-source frequency-shifted sidebands via matrix-vector product
+                # 3. Evaluate up to 2K disjoint off-source shifted sidebands
                 starts = min_idx + sideband_offsets * support_len
                 ends = max_idx + sideband_offsets * support_len
                 in_bounds = (starts >= 0) & (ends < real_spec.size)
@@ -289,7 +455,7 @@ class TemplatedMatchedFilter:
                 h0_cos_n = float(np.real(p0) / denom)
                 h0_sin_n = float(np.imag(p0) / denom)
 
-                # Guard noiseless test cases while keeping inverse-variance weights finite
+                # Guard exact noiseless synthetic tests while keeping weights finite
                 std_real = max(float(np.std(np.real(noise_products), ddof=ddof)), _SIGMA_FLOOR)
                 std_imag = max(float(np.std(np.imag(noise_products), ddof=ddof)), _SIGMA_FLOOR)
                 sig_cos_n = std_real / denom
@@ -333,39 +499,15 @@ class TemplatedMatchedFilter:
         sigma_sin_epoch = np.asarray(sigma_sin_list, dtype=np.float64)
 
         # 5. O(N) vectorized cumulative inverse-variance weighted quadrature accumulation
-        # Rescale weights by median sigma^2 to avoid float64 overflow/underflow at 1e-25 strain
-        scale_cos = float(np.median(sigma_cos_epoch))
-        norm_inv_var_cos = np.square(scale_cos / sigma_cos_epoch)
-        cum_norm_weight_cos = np.cumsum(norm_inv_var_cos)
-        h0_cos_cum = np.cumsum(h0_cos_epoch * norm_inv_var_cos) / cum_norm_weight_cos
-        sigma_h0_cos_cum = scale_cos / np.sqrt(cum_norm_weight_cos)
+        h0_cos_cum, sigma_h0_cos_cum = _cumulative_ivw(h0_cos_epoch, sigma_cos_epoch)
+        h0_sin_cum, sigma_h0_sin_cum = _cumulative_ivw(h0_sin_epoch, sigma_sin_epoch)
 
-        scale_sin = float(np.median(sigma_sin_epoch))
-        norm_inv_var_sin = np.square(scale_sin / sigma_sin_epoch)
-        cum_norm_weight_sin = np.cumsum(norm_inv_var_sin)
-        h0_sin_cum = np.cumsum(h0_sin_epoch * norm_inv_var_sin) / cum_norm_weight_sin
-        sigma_h0_sin_cum = scale_sin / np.sqrt(cum_norm_weight_sin)
-
-        # 6. First-order error propagation for amplitude h0 = hypot(h0_cos, h0_sin) and
-        #    phase dphi = atan2(h0_sin, h0_cos) in singularity-free algebraic form
-        h0_epoch = np.hypot(h0_cos_epoch, h0_sin_epoch)
-        h0_epoch_safe = np.maximum(h0_epoch, _SIGMA_FLOOR)
-        sigma_h0_epoch = (
-            np.hypot(h0_cos_epoch * sigma_cos_epoch, h0_sin_epoch * sigma_sin_epoch)
-            / h0_epoch_safe
+        # 6. First-order propagation with explicit physical identifiability at r == 0
+        h0_epoch, sigma_h0_epoch, _, _ = _propagate_amplitude_and_phase(
+            h0_cos_epoch, sigma_cos_epoch, h0_sin_epoch, sigma_sin_epoch
         )
-
-        h0_cum = np.hypot(h0_cos_cum, h0_sin_cum)
-        h0_cum_safe = np.maximum(h0_cum, _SIGMA_FLOOR)
-        sigma_h0_cum = (
-            np.hypot(h0_cos_cum * sigma_h0_cos_cum, h0_sin_cum * sigma_h0_sin_cum)
-            / h0_cum_safe
-        )
-
-        phase_rad_cum = np.arctan2(h0_sin_cum, h0_cos_cum)
-        sigma_phase_rad_cum = (
-            np.hypot(h0_cos_cum * sigma_h0_sin_cum, h0_sin_cum * sigma_h0_cos_cum)
-            / np.square(h0_cum_safe)
+        h0_cum, sigma_h0_cum, phase_rad_cum, sigma_phase_rad_cum = _propagate_amplitude_and_phase(
+            h0_cos_cum, sigma_h0_cos_cum, h0_sin_cum, sigma_h0_sin_cum
         )
 
         snr_cum = h0_cum / sigma_h0_cum
@@ -390,10 +532,16 @@ class TemplatedMatchedFilter:
             sigma_h0_cum=sigma_h0_cum,
             phase_rad_cum=phase_rad_cum,
             sigma_phase_rad_cum=sigma_phase_rad_cum,
-            snr_cum=snr_cum,
-            expected_snr_cum=expected_snr_cum,
+            snr_cum=np.asarray(snr_cum, dtype=np.float64),
+            expected_snr_cum=np.asarray(expected_snr_cum, dtype=np.float64),
             support_widths=np.asarray(support_width_list, dtype=np.int64),
             valid_sideband_counts=np.asarray(sideband_count_list, dtype=np.int64),
             captured_power_fractions=np.asarray(captured_frac_list, dtype=np.float64),
             skipped_epochs=tuple(skipped_gps),
+            n_real_epochs=len(real_keys),
+            n_template_epochs=len(tmpl_keys),
+            n_common_epochs=len(common_epochs),
+            n_missing_real_epochs=n_missing_real,
+            n_missing_template_epochs=n_missing_tmpl,
+            n_segment_excluded_epochs=int(n_segment_excluded),
         )

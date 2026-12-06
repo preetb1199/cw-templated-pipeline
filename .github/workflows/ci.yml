@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: ["main", "master"]
 
+permissions:
+  contents: read
+
 jobs:
   lint-type-and-test:
     runs-on: ${{ matrix.os }}
@@ -38,14 +41,53 @@ jobs:
       - name: Type-check with strict Mypy
         run: mypy src
 
-      - name: Run unit, integration, and Monte Carlo verification suite
+      - name: Run unit, regression, Monte Carlo, and tutorial notebook verification suite
         run: pytest -v --cov=cw_templated --cov-report=term-missing
+
+      - name: Validate Markdown relative links and CITATION.cff metadata
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
+        run: |
+          python - <<'PY'
+          import re
+          from pathlib import Path
+
+          root = Path(".").resolve()
+          # 1. Verify all relative markdown links and image targets exist
+          link_re = re.compile(r'!?\[[^\]]*\]\(([^)]+)\)')
+          md_files = [root / "README.md", root / "CHANGELOG.md", root / "CONTRIBUTING.md", *sorted((root / "docs").rglob("*.md"))]
+          missing = []
+          for md in md_files:
+              if not md.is_file():
+                  continue
+              text = md.read_text(encoding="utf-8")
+              for raw_target in link_re.findall(text):
+                  target = raw_target.strip().split()[0].strip("<>")
+                  if not target or target.startswith(("#", "http://", "https://", "mailto:")):
+                      continue
+                  path_part = target.split("#", 1)[0]
+                  if not path_part:
+                      continue
+                  resolved = (md.parent / path_part).resolve()
+                  if not resolved.exists():
+                      missing.append(f"{md.relative_to(root)} -> {raw_target}")
+          assert not missing, f"Broken relative Markdown links:\n" + "\n".join(missing)
+
+          # 2. Verify CITATION.cff version matches package __version__
+          import cw_templated
+          cff_text = (root / "CITATION.cff").read_text(encoding="utf-8")
+          assert f'version: "{cw_templated.__version__}"' in cff_text, "CITATION.cff version mismatch"
+          assert 'cff-version: 1.2.0' in cff_text
+          assert 'doi: "10.1088/1361-6382/ae7adb"' in cff_text
+          print(f"Verified {len(md_files)} Markdown files (0 broken links) and CITATION.cff v{cw_templated.__version__}.")
+          PY
 
       - name: Verify CLI workflows (config, synthetic demo, quick benchmark)
         run: |
           cw-templated --version
           cw-templated validate-config --config configs/example_pipeline.toml
           cw-templated demo --output-dir ./ci_demo_output --epochs 16 --workers 2
+          test -f ./ci_demo_output/index.html
+          test -f ./ci_demo_output/calibration_summary.json
           cw-templated benchmark --output-dir ./ci_bench_output --quick --no-plots
 
   build-and-install-wheel:
@@ -66,7 +108,7 @@ jobs:
           python -m pip install --upgrade pip build
           python -m build
 
-      - name: Verify clean installation from built wheel
+      - name: Verify clean installation from built wheel (core runtime only)
         run: |
           python -m venv /tmp/wheel-test-env
           /tmp/wheel-test-env/bin/pip install --upgrade pip
@@ -75,3 +117,5 @@ jobs:
           /tmp/wheel-test-env/bin/cw-templated --version
           /tmp/wheel-test-env/bin/cw-templated validate-config --config configs/example_pipeline.toml
           /tmp/wheel-test-env/bin/cw-templated demo --output-dir /tmp/wheel-demo --epochs 8 --workers 1 --no-plots
+          test -f /tmp/wheel-demo/index.html
+          /tmp/wheel-test-env/bin/cw-templated benchmark --output-dir /tmp/wheel-bench --quick --no-plots

@@ -2,15 +2,17 @@
 Resumable Parallel SFT Archive Auditor, Narrowband Backfill, and Analysis Orchestrator.
 
 Implements pickle-free compressed `.npz` shard persistence with atomic directory-entry
-replacement (`os.replace`) and optional `fsync` durability, exact GPS-timestamp
-set-difference auditing, idempotent daily template backfill, and multi-process
-matched-filter execution across detectors and gating modes.
+replacement (`os.replace`), optional file + parent-directory `fsync`, versioned archive
+metadata (`__meta__.npy` UTF-8 JSON bytes), authoritative vs. self-consistency auditing,
+provenance-verified idempotent backfill, and strict/permissive parallel matched-filter
+execution across detectors and gating modes.
 """
 
 from __future__ import annotations
 
 import datetime
 import io
+import json
 import logging
 import os
 import tempfile
@@ -20,6 +22,7 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
@@ -27,6 +30,7 @@ from numpy.typing import NDArray
 from cw_templated.config import PipelineConfig, SFTConfig
 from cw_templated.matched_filter import TemplatedMatchedFilter
 from cw_templated.models import (
+    DataProvenance,
     Detector,
     EnsembleCalibrationSummary,
     GatingMode,
@@ -39,6 +43,16 @@ from cw_templated.templates import TemplateBackend, find_closest_bin_index
 
 logger = logging.getLogger(__name__)
 
+ARCHIVE_FORMAT_VERSION = "1.1"
+_META_MEMBER_KEY = "__meta__"
+
+
+class AuditMode(str, Enum):
+    """Whether an archive audit checked against an authoritative manifest or self-consistency."""
+
+    AUTHORITATIVE = "authoritative"
+    SELF_CONSISTENCY = "self_consistency"
+
 
 class DayAuditStatus(str, Enum):
     """Integrity state of a daily SFT archive shard."""
@@ -48,6 +62,7 @@ class DayAuditStatus(str, Enum):
     MISSING = "missing"
     CORRUPT = "corrupt"
     EMPTY_UPSTREAM = "empty_upstream"
+    UNVERIFIED_EMPTY = "unverified_empty"
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +78,8 @@ class DayAuditRecord:
     missing_template_entries: int
     corrupt_shards: int
     incomplete_pulsars: tuple[int, ...]
+    extra_entries: int = 0
+    audit_mode: AuditMode = AuditMode.AUTHORITATIVE
 
 
 def iter_calendar_dates(
@@ -76,11 +93,26 @@ def iter_calendar_dates(
         cur += step
 
 
+def _fsync_directory(directory: Path) -> None:
+    """Best-effort POSIX parent-directory fsync after atomic rename."""
+    if os.name != "posix":
+        return
+    try:
+        dir_fd = os.open(str(directory), os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    except OSError:
+        pass
+
+
 def atomic_save_epoch_shard(
     target_path: str | Path,
     epoch_map: Mapping[int, SFTBandSlice | NDArray[np.float64]],
     *,
     fsync: bool = False,
+    metadata: Mapping[str, Any] | None = None,
 ) -> None:
     """
     Write a GPS-keyed narrowband SFT shard to compressed `.npz` storage using a unique
@@ -89,14 +121,13 @@ def atomic_save_epoch_shard(
     Notes on durability & concurrency
     ---------------------------------
     - Writing into a unique temporary file in the target directory and renaming via
-      `os.replace` guarantees atomic replacement of the directory entry (readers see
-      either the complete old file or the complete new file, never a half-written zip).
-    - Setting `fsync=True` additionally flushes OS page caches to storage before the
-      rename, improving crash durability on power loss (at higher I/O latency).
-    - Concurrent writers to the *same* `(detector, gating_mode, pulsar, date)` shard
-      are not lock-coordinated; parallel orchestrators should partition work by disjoint
-      `(detector, gating_mode, date)` or `pulsar_id` keys.
-    - Arrays are serialized with `allow_pickle=False` so no Python object pickling occurs.
+      `os.replace` guarantees atomic replacement of the directory entry.
+    - Setting `fsync=True` flushes both the file descriptor and (on POSIX) the parent
+      directory entry to storage, improving crash durability on power loss.
+    - Concurrent writers to the *same* shard are not lock-coordinated; callers should
+      partition work across disjoint `(detector, gating_mode, pulsar_id, date)` shards.
+    - Optional versioned metadata is embedded as pickle-free UTF-8 `uint8` bytes
+      (`__meta__.npy`) with `allow_pickle=False`.
     """
     path = Path(target_path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -110,6 +141,16 @@ def atomic_save_epoch_shard(
     try:
         with os.fdopen(fd, "wb") as raw_fh:
             with zipfile.ZipFile(raw_fh, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+                if metadata is not None:
+                    meta_payload = {"format_version": ARCHIVE_FORMAT_VERSION, **dict(metadata)}
+                    meta_bytes = np.frombuffer(
+                        json.dumps(meta_payload, sort_keys=True, allow_nan=False).encode("utf-8"),
+                        dtype=np.uint8,
+                    )
+                    mbuf = io.BytesIO()
+                    np.save(mbuf, meta_bytes, allow_pickle=False)
+                    zf.writestr(f"{_META_MEMBER_KEY}.npy", mbuf.getvalue())
+
                 for gps, val in sorted(epoch_map.items()):
                     arr = (
                         val.to_four_column_array()
@@ -127,10 +168,53 @@ def atomic_save_epoch_shard(
             if fsync:
                 os.fsync(raw_fh.fileno())
         os.replace(tmp_path, path)
+        if fsync:
+            _fsync_directory(path.parent)
     except Exception:
         if tmp_path.exists():
             tmp_path.unlink(missing_ok=True)
         raise
+
+
+def safe_load_epoch_shard_with_metadata(
+    shard_path: str | Path, tsft_sec: float = 1800.0
+) -> tuple[dict[int, SFTBandSlice] | None, dict[str, Any] | None, str]:
+    """
+    Safely load a `.npz` daily SFT shard and optional versioned metadata (`allow_pickle=False`).
+
+    Returns `(epochs_or_None, metadata_or_None, status)` where `status` is `'ok'`,
+    `'missing'`, or `'corrupt'`. Legacy `.npz` shards without `__meta__.npy` load cleanly
+    with `metadata = None`.
+    """
+    path = Path(shard_path)
+    if not path.exists():
+        return None, None, "missing"
+    try:
+        # Reject duplicate ZIP member entries explicitly
+        with zipfile.ZipFile(path, mode="r") as zf:
+            names = zf.namelist()
+            if len(set(names)) != len(names):
+                return None, None, "corrupt"
+
+        with np.load(path, allow_pickle=False) as npz:
+            out: dict[int, SFTBandSlice] = {}
+            meta: dict[str, Any] | None = None
+            for key in npz.files:
+                if key == _META_MEMBER_KEY:
+                    raw_u8 = np.asarray(npz[key], dtype=np.uint8)
+                    parsed = json.loads(raw_u8.tobytes().decode("utf-8"))
+                    if not isinstance(parsed, dict):
+                        return None, None, "corrupt"
+                    meta = parsed
+                    continue
+                if not key.startswith("gps_"):
+                    return None, None, "corrupt"
+                gps = int(key.split("_", 1)[1])
+                arr = np.asarray(npz[key], dtype=np.float64)
+                out[gps] = SFTBandSlice.from_four_column_array(gps, arr, tsft_sec=tsft_sec)
+            return out, meta, "ok"
+    except Exception:
+        return None, None, "corrupt"
 
 
 def safe_load_epoch_shard(
@@ -140,23 +224,8 @@ def safe_load_epoch_shard(
     Safely load a `.npz` daily SFT shard with `allow_pickle=False`.
     Returns `(dict_or_None, status)` where `status` is `'ok'`, `'missing'`, or `'corrupt'`.
     """
-    path = Path(shard_path)
-    if not path.exists():
-        return None, "missing"
-    try:
-        with np.load(path, allow_pickle=False) as npz:
-            out: dict[int, SFTBandSlice] = {}
-            for key in npz.files:
-                if not key.startswith("gps_"):
-                    return None, "corrupt"
-                gps = int(key.split("_", 1)[1])
-                arr = np.asarray(npz[key], dtype=np.float64)
-                out[gps] = SFTBandSlice.from_four_column_array(
-                    gps, arr, tsft_sec=tsft_sec
-                )
-            return out, "ok"
-    except Exception:
-        return None, "corrupt"
+    epochs, _, status = safe_load_epoch_shard_with_metadata(shard_path, tsft_sec=tsft_sec)
+    return epochs, status
 
 
 def slice_narrowband_spectrum(
@@ -171,7 +240,6 @@ def slice_narrowband_spectrum(
     """Extract a narrowband `SFTBandSlice` centered on the pulsar's instantaneous frequency."""
     if frequencies_hz.ndim != 1 or fourier_data.ndim != 1:
         raise ValueError("frequencies_hz and fourier_data must be 1D arrays.")
-    # Guard against 1-bin floating-point np.arange overshoot relative to SFT array length
     if frequencies_hz.size > fourier_data.size:
         frequencies_hz = frequencies_hz[: fourier_data.size]
     elif frequencies_hz.size < fourier_data.size:
@@ -226,19 +294,35 @@ def audit_archive_day(
     pulsar_ids: Sequence[int],
     *,
     tsft_sec: float = 1800.0,
+    audit_mode: AuditMode = AuditMode.AUTHORITATIVE,
 ) -> DayAuditRecord:
     """Verify exact GPS-epoch set completeness across all pulsars for a single calendar date."""
     if not upstream_gps_epochs:
+        extra_on_empty = 0
+        corrupt_on_empty = 0
+        for pid in pulsar_ids:
+            for cat in ("real", "template"):
+                loaded, st = safe_load_epoch_shard(
+                    shard_path_for(archive_root, cat, detector, gating_mode, pid, date),
+                    tsft_sec=tsft_sec,
+                )
+                if st == "corrupt":
+                    corrupt_on_empty += 1
+                elif st == "ok" and loaded:
+                    extra_on_empty += len(loaded)
+        status = DayAuditStatus.CORRUPT if corrupt_on_empty > 0 else DayAuditStatus.EMPTY_UPSTREAM
         return DayAuditRecord(
             detector=detector,
             gating_mode=gating_mode,
             date=date,
-            status=DayAuditStatus.EMPTY_UPSTREAM,
+            status=status,
             upstream_sft_count=0,
             missing_real_entries=0,
             missing_template_entries=0,
-            corrupt_shards=0,
+            corrupt_shards=corrupt_on_empty,
             incomplete_pulsars=(),
+            extra_entries=extra_on_empty,
+            audit_mode=audit_mode,
         )
 
     up_set = {int(g) for g in upstream_gps_epochs}
@@ -246,11 +330,11 @@ def audit_archive_day(
 
     missing_real = 0
     missing_tmpl = 0
+    extra_entries = 0
     corrupt_shards = 0
     missing_shards = 0
     incomplete: list[int] = []
 
-    # Inspect both real-strain and template shards for every pulsar on this date
     for pid in pulsar_ids:
         r_file = shard_path_for(archive_root, "real", detector, gating_mode, pid, date)
         t_file = shard_path_for(archive_root, "template", detector, gating_mode, pid, date)
@@ -260,6 +344,10 @@ def audit_archive_day(
 
         r_miss = up_n if r_map is None else len(up_set - set(r_map.keys()))
         t_miss = up_n if t_map is None else len(up_set - set(t_map.keys()))
+        if r_map is not None:
+            extra_entries += len(set(r_map.keys()) - up_set)
+        if t_map is not None:
+            extra_entries += len(set(t_map.keys()) - up_set)
 
         if r_st == "corrupt":
             corrupt_shards += 1
@@ -276,7 +364,6 @@ def audit_archive_day(
             missing_tmpl += t_miss
             incomplete.append(pid)
 
-    # Classify day status for resumable backfill scheduling
     if corrupt_shards > 0:
         status = DayAuditStatus.CORRUPT
     elif not incomplete:
@@ -296,6 +383,8 @@ def audit_archive_day(
         missing_template_entries=missing_tmpl,
         corrupt_shards=corrupt_shards,
         incomplete_pulsars=tuple(incomplete),
+        extra_entries=extra_entries,
+        audit_mode=audit_mode,
     )
 
 
@@ -308,17 +397,44 @@ def audit_archive_directory(
     pulsar_ids: Sequence[int],
     *,
     tsft_sec: float = 1800.0,
+    expected_epochs_by_date: Mapping[datetime.date, Sequence[int]] | None = None,
 ) -> list[DayAuditRecord]:
     """
-    Audit an existing `.npz` archive across `[start_date, end_date]` by comparing
-    every pulsar's real and template shards against the union of observed GPS epochs
-    for each calendar day (detecting corrupt shards, missing templates, or partial days).
+    Audit an existing `.npz` archive across `[start_date, end_date]`.
+
+    - When `expected_epochs_by_date` is supplied (`AuditMode.AUTHORITATIVE`), every day is
+      verified against the authoritative upstream epoch manifest (distinguishing confirmed
+      empty days, missing days, missing epochs, unexpected extra epochs, and corrupt shards).
+    - When `expected_epochs_by_date` is `None` (`AuditMode.SELF_CONSISTENCY`), each day with
+      present shards is checked for cross-pulsar and real-vs-template consistency, while days
+      with zero present files are explicitly marked `UNVERIFIED_EMPTY` (cannot distinguish
+      confirmed empty upstream from a completely missing day without an upstream manifest).
     """
     records: list[DayAuditRecord] = []
+    if expected_epochs_by_date is not None:
+        for day in iter_calendar_dates(start_date, end_date):
+            expected = expected_epochs_by_date.get(day, ())
+            records.append(
+                audit_archive_day(
+                    archive_root,
+                    detector,
+                    gating_mode,
+                    day,
+                    expected,
+                    pulsar_ids,
+                    tsft_sec=tsft_sec,
+                    audit_mode=AuditMode.AUTHORITATIVE,
+                )
+            )
+        return records
+
     for day in iter_calendar_dates(start_date, end_date):
         day_union: set[int] = set()
         any_file_present = False
+        corrupt_count = 0
+        corrupt_pids: list[int] = []
         for pid in pulsar_ids:
+            pid_corrupt = False
             for cat in ("real", "template"):
                 shard = shard_path_for(archive_root, cat, detector, gating_mode, pid, day)
                 if shard.exists():
@@ -326,6 +442,11 @@ def audit_archive_directory(
                     loaded, status = safe_load_epoch_shard(shard, tsft_sec=tsft_sec)
                     if status == "ok" and loaded:
                         day_union.update(loaded.keys())
+                    elif status == "corrupt":
+                        corrupt_count += 1
+                        pid_corrupt = True
+            if pid_corrupt:
+                corrupt_pids.append(pid)
 
         if not any_file_present:
             records.append(
@@ -333,27 +454,33 @@ def audit_archive_directory(
                     detector=detector,
                     gating_mode=gating_mode,
                     date=day,
-                    status=DayAuditStatus.EMPTY_UPSTREAM,
+                    status=DayAuditStatus.UNVERIFIED_EMPTY,
                     upstream_sft_count=0,
                     missing_real_entries=0,
                     missing_template_entries=0,
                     corrupt_shards=0,
                     incomplete_pulsars=(),
+                    extra_entries=0,
+                    audit_mode=AuditMode.SELF_CONSISTENCY,
                 )
             )
             continue
 
-        # If files exist but every shard was corrupt (empty union), still flag CORRUPT
         if not day_union:
+            # Files exist on this day but zero valid epochs could be decoded
             records.append(
-                audit_archive_day(
-                    archive_root,
-                    detector,
-                    gating_mode,
-                    day,
-                    [0],
-                    pulsar_ids,
-                    tsft_sec=tsft_sec,
+                DayAuditRecord(
+                    detector=detector,
+                    gating_mode=gating_mode,
+                    date=day,
+                    status=DayAuditStatus.CORRUPT,
+                    upstream_sft_count=0,
+                    missing_real_entries=0,
+                    missing_template_entries=0,
+                    corrupt_shards=corrupt_count,
+                    incomplete_pulsars=tuple(corrupt_pids),
+                    extra_entries=0,
+                    audit_mode=AuditMode.SELF_CONSISTENCY,
                 )
             )
         else:
@@ -366,9 +493,45 @@ def audit_archive_directory(
                     sorted(day_union),
                     pulsar_ids,
                     tsft_sec=tsft_sec,
+                    audit_mode=AuditMode.SELF_CONSISTENCY,
                 )
             )
     return records
+
+
+def _backend_identifier(backend: TemplateBackend) -> str:
+    return type(backend).__name__
+
+
+def _check_template_metadata_compatibility(
+    existing_meta: Mapping[str, Any] | None,
+    *,
+    pulsar: PulsarInjection,
+    detector: Detector,
+    tsft_sec: int,
+    backend_name: str,
+    shard_path: Path,
+) -> None:
+    """Reject silent mixing of templates produced with conflicting parameters or backends."""
+    if existing_meta is None:
+        return
+    expected_fp = pulsar.parameter_fingerprint()
+    conflicts: list[str] = []
+    if existing_meta.get("pulsar_fingerprint") not in (None, expected_fp):
+        conflicts.append(
+            f"pulsar_fingerprint ({existing_meta.get('pulsar_fingerprint')} != {expected_fp})"
+        )
+    if existing_meta.get("backend") not in (None, backend_name):
+        conflicts.append(f"backend ({existing_meta.get('backend')} != {backend_name})")
+    if existing_meta.get("tsft_sec") not in (None, float(tsft_sec), int(tsft_sec)):
+        conflicts.append(f"tsft_sec ({existing_meta.get('tsft_sec')} != {tsft_sec})")
+    if existing_meta.get("detector") not in (None, detector.value):
+        conflicts.append(f"detector ({existing_meta.get('detector')} != {detector.value})")
+    if conflicts:
+        raise ValueError(
+            f"Template provenance conflict in {shard_path}: {', '.join(conflicts)}. "
+            "Pass overwrite_conflicts=True to regenerate conflicting template shards."
+        )
 
 
 def backfill_day_templates(
@@ -383,12 +546,16 @@ def backfill_day_templates(
     tsft_sec: int = 1800,
     narrowband_hz: float = 2.0,
     fsync: bool = False,
+    provenance: DataProvenance = DataProvenance.UNKNOWN,
+    overwrite_conflicts: bool = False,
 ) -> int:
     """
     Idempotently top up missing real & template SFT entries for a single day using
-    atomic shard writes; already-complete GPS epochs are never recomputed.
+    atomic shard writes, verifying provenance and frequency-grid compatibility before
+    reusing existing template entries.
     """
     added_entries = 0
+    backend_name = _backend_identifier(backend)
     for pulsar in pulsars:
         pid = pulsar.pulsar_id
         day_real_input = upstream_real_bands.get(pid, {})
@@ -398,20 +565,53 @@ def backfill_day_templates(
         r_file = shard_path_for(archive_root, "real", detector, gating_mode, pid, date)
         t_file = shard_path_for(archive_root, "template", detector, gating_mode, pid, date)
 
-        r_existing, _ = safe_load_epoch_shard(r_file, tsft_sec=tsft_sec)
-        t_existing, _ = safe_load_epoch_shard(t_file, tsft_sec=tsft_sec)
+        r_existing, r_meta, r_st = safe_load_epoch_shard_with_metadata(r_file, tsft_sec=tsft_sec)
+        t_existing, t_meta, t_st = safe_load_epoch_shard_with_metadata(t_file, tsft_sec=tsft_sec)
+
+        if t_st == "corrupt":
+            logger.warning("Replacing corrupted template shard %s during backfill.", t_file)
+            t_existing = None
+            t_meta = None
+
+        if t_st == "ok" and t_meta is not None:
+            try:
+                _check_template_metadata_compatibility(
+                    t_meta,
+                    pulsar=pulsar,
+                    detector=detector,
+                    tsft_sec=tsft_sec,
+                    backend_name=backend_name,
+                    shard_path=t_file,
+                )
+            except ValueError:
+                if not overwrite_conflicts:
+                    raise
+                logger.warning(
+                    "Regenerating conflicting template shard %s (overwrite_conflicts=True).",
+                    t_file,
+                )
+                t_existing = None
+                t_meta = None
+
         r_dict = dict(r_existing or {})
         t_dict = dict(t_existing or {})
-
         r_dirty = False
         t_dirty = False
 
-        # Compute only the set-difference GPS epochs absent from existing shards
         for gps, real_slice in sorted(day_real_input.items()):
             if gps not in r_dict:
                 r_dict[gps] = real_slice
                 r_dirty = True
                 added_entries += 1
+            if gps in t_dict:
+                # Verify frequency-grid compatibility with existing cached template
+                if not np.array_equal(t_dict[gps].bin_indices, real_slice.bin_indices):
+                    if not overwrite_conflicts:
+                        raise ValueError(
+                            f"Existing template at GPS {gps} in {t_file} has incompatible "
+                            "DFT bin grid relative to real SFT."
+                        )
+                    del t_dict[gps]
             if gps not in t_dict:
                 t_dict[gps] = backend.synthesize_sft(
                     pulsar,
@@ -425,10 +625,28 @@ def backfill_day_templates(
                 t_dirty = True
                 added_entries += 1
 
+        base_meta: dict[str, Any] = {
+            "detector": detector.value,
+            "gating_mode": gating_mode.value,
+            "pulsar_id": pid,
+            "tsft_sec": int(tsft_sec),
+            "pulsar_fingerprint": pulsar.parameter_fingerprint(),
+            "provenance": provenance.value,
+        }
         if r_dirty:
-            atomic_save_epoch_shard(r_file, r_dict, fsync=fsync)
+            atomic_save_epoch_shard(
+                r_file,
+                r_dict,
+                fsync=fsync,
+                metadata={**base_meta, "category": "real"},
+            )
         if t_dirty:
-            atomic_save_epoch_shard(t_file, t_dict, fsync=fsync)
+            atomic_save_epoch_shard(
+                t_file,
+                t_dict,
+                fsync=fsync,
+                metadata={**base_meta, "category": "template", "backend": backend_name},
+            )
 
     return added_entries
 
@@ -445,6 +663,8 @@ def backfill_missing_templates_from_real_shards(
     tsft_sec: int = 1800,
     narrowband_hz: float = 2.0,
     fsync: bool = False,
+    provenance: DataProvenance = DataProvenance.UNKNOWN,
+    overwrite_conflicts: bool = False,
 ) -> int:
     """
     Scan existing `real` shards across `[start_date, end_date]` and idempotently synthesize
@@ -472,6 +692,8 @@ def backfill_missing_templates_from_real_shards(
                 tsft_sec=tsft_sec,
                 narrowband_hz=narrowband_hz,
                 fsync=fsync,
+                provenance=provenance,
+                overwrite_conflicts=overwrite_conflicts,
             )
     return total_added
 
@@ -490,9 +712,13 @@ def _analyze_pulsar_worker(
 ) -> PulsarRecoverySeries:
     """Top-level picklable worker entrypoint for `ProcessPoolExecutor` pulsar tasks."""
     pulsar, detector, gating_mode, real_sfts, tmpl_sfts, segments, sft_cfg, skip_invalid = args
+    n_seg_excluded = 0
     if segments is not None:
+        n_before = len(set(real_sfts.keys()) & set(tmpl_sfts.keys()))
         real_sfts = segments.filter_epoch_dict(real_sfts, tsft_sec=sft_cfg.tsft_seconds)
         tmpl_sfts = segments.filter_epoch_dict(tmpl_sfts, tsft_sec=sft_cfg.tsft_seconds)
+        n_after = len(set(real_sfts.keys()) & set(tmpl_sfts.keys()))
+        n_seg_excluded = max(0, n_before - n_after)
     engine = TemplatedMatchedFilter(sft_cfg)
     return engine.analyze(
         real_sfts,
@@ -501,6 +727,7 @@ def _analyze_pulsar_worker(
         detector=detector,
         gating_mode=gating_mode,
         skip_invalid_epochs=skip_invalid,
+        n_segment_excluded=n_seg_excluded,
     )
 
 
@@ -514,6 +741,7 @@ def run_ensemble_analysis(
     sft_config: SFTConfig | None = None,
     workers: int = 1,
     skip_invalid_epochs: bool = False,
+    provenance: DataProvenance = DataProvenance.UNKNOWN,
 ) -> EnsembleCalibrationSummary:
     """
     Execute templated matched filtering across an entire pulsar catalog (serially or
@@ -544,7 +772,9 @@ def run_ensemble_analysis(
             for fut in as_completed(futs):
                 results.append(fut.result())
 
-    return EnsembleCalibrationSummary.from_results(detector, gating_mode, results)
+    return EnsembleCalibrationSummary.from_results(
+        detector, gating_mode, results, provenance=provenance
+    )
 
 
 def load_and_analyze_archive(
@@ -554,16 +784,30 @@ def load_and_analyze_archive(
     gating_mode: GatingMode,
     *,
     skip_invalid_epochs: bool = False,
+    strict: bool = False,
+    require_segments: bool = False,
 ) -> EnsembleCalibrationSummary:
-    """Load daily `.npz` shards across `[start_date, end_date]` and run ensemble analysis."""
+    """
+    Load daily `.npz` shards across `[start_date, end_date]` and run ensemble analysis.
+
+    When `strict=True`, any corrupted shard or missing catalog pulsar raises `ValueError`
+    rather than continuing with partial coverage. When `require_segments=True`, a missing
+    detector segment directory raises `FileNotFoundError` rather than analyzing unfiltered data.
+    """
     seg_dir = config.paths.segments_root / detector.value
-    segments = (
-        SegmentIndex.from_directory(
-            seg_dir, start_date=config.start_date, end_date=config.end_date
+    if seg_dir.is_dir():
+        segments: SegmentIndex | None = SegmentIndex.from_directory(
+            seg_dir,
+            start_date=config.start_date,
+            end_date=config.end_date,
+            strict=strict,
         )
-        if seg_dir.is_dir()
-        else None
-    )
+    else:
+        if require_segments:
+            raise FileNotFoundError(
+                f"Required active-segments directory not found for {detector.value}: {seg_dir}"
+            )
+        segments = None
 
     dataset: dict[int, tuple[dict[int, SFTBandSlice], dict[int, SFTBandSlice]]] = {}
     for pulsar in pulsars:
@@ -584,21 +828,24 @@ def load_and_analyze_archive(
             r_day, r_st = safe_load_epoch_shard(r_file, tsft_sec=config.sft.tsft_seconds)
             t_day, t_st = safe_load_epoch_shard(t_file, tsft_sec=config.sft.tsft_seconds)
             if r_st == "corrupt" or t_st == "corrupt":
-                logger.warning(
-                    "Corrupt shard skipped for %s %s pulsar %d on %s (real=%s, tmpl=%s)",
-                    detector.value,
-                    gating_mode.value,
-                    pulsar.pulsar_id,
-                    d.isoformat(),
-                    r_st,
-                    t_st,
+                msg = (
+                    f"Corrupt shard detected for {detector.value} {gating_mode.value} "
+                    f"pulsar {pulsar.pulsar_id} on {d.isoformat()} (real={r_st}, tmpl={t_st})"
                 )
+                if strict:
+                    raise ValueError(msg)
+                logger.warning("%s; skipping day.", msg)
                 continue
             if r_st == "ok" and t_st == "ok" and r_day and t_day:
                 r_all.update(r_day)
                 t_all.update(t_day)
         if r_all and t_all:
             dataset[pulsar.pulsar_id] = (r_all, t_all)
+        elif strict:
+            raise ValueError(
+                f"Missing valid real/template archive shards for pulsar {pulsar.pulsar_id} "
+                f"({detector.value} {gating_mode.value}) in {config.start_date}..{config.end_date}."
+            )
 
     return run_ensemble_analysis(
         dataset,
@@ -609,4 +856,5 @@ def load_and_analyze_archive(
         sft_config=config.sft,
         workers=config.workers,
         skip_invalid_epochs=skip_invalid_epochs,
+        provenance=config.provenance,
     )

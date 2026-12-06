@@ -80,7 +80,7 @@ Across $N$ valid epochs, cumulative inverse-variance weighted linear combination
 
 $$\hat{h}_{0,\cos}^{\text{cum}}[n] = \frac{\sum_{m=1}^{n} \hat{h}_{0,\cos,m}\,\sigma_{\cos,m}^{-2}}{\sum_{m=1}^{n} \sigma_{\cos,m}^{-2}}, \qquad \sigma_{\cos}^{\text{cum}}[n] = \left(\sum_{m=1}^{n} \sigma_{\cos,m}^{-2}\right)^{-1/2}$$
 
-and identically for $\hat{h}_{0,\sin}^{\text{cum}}[n]$ and $\sigma_{\sin}^{\text{cum}}[n]$. To avoid float64 overflow/underflow when squaring $1/\sigma_m \sim 10^{25}$, weights are rescaled internally by the median epoch scale $s_{\text{med}} = \operatorname{median}_m(\sigma_m)$: $\tilde{w}_m = (s_{\text{med}} / \sigma_m)^2$. Note that inverse-variance weighting is minimum-variance linear unbiased (Gauss–Markov optimal) only when true epoch variances $\sigma_m^2$ are known; substituting empirical finite-DOF sideband variances $s_m^2$ preserves unbiasedness under symmetric noise but introduces finite-sample dispersion inflation as quantified below.
+and identically for $\hat{h}_{0,\sin}^{\text{cum}}[n]$ and $\sigma_{\sin}^{\text{cum}}[n]$. To keep squared weight ratios well-scaled across wide heteroscedastic dynamic ranges (for example, $1/\sigma_m^2 \sim 10^{50}$ at $10^{-25}$ strain scales, or extreme synthetic/corrupt variance spreads exceeding $10^{150}$), weights are rescaled internally by the median epoch scale $s_{\text{med}} = \operatorname{median}_m(\sigma_m)$: $\tilde{w}_m = (s_{\text{med}} / \sigma_m)^2$, with an exact running-minimum rescaling fallback (`_cumulative_ivw`) if extreme spread would otherwise overflow or underflow `cumsum`. Note that inverse-variance weighting is minimum-variance linear unbiased (Gauss–Markov optimal) only when true epoch variances $\sigma_m^2$ are known; substituting empirical finite-DOF sideband variances $s_m^2$ preserves unbiasedness under symmetric noise but introduces finite-sample dispersion inflation as quantified below.
 
 ### Finite-Sideband Inverse-$\chi^2$ Pull Statistics (Finite-$N$ vs. Large-$N$ Asymptotic Behavior)
 
@@ -112,7 +112,7 @@ $$\hat{h}_0 = \sqrt{x^2 + y^2}, \qquad \sigma_{\hat{h}_0} = \frac{\sqrt{x^2 \sig
 
 $$\Delta\phi = \operatorname{atan2}(y, x) \in (-\pi, \pi], \qquad \sigma_{\Delta\phi} = \frac{\sqrt{x^2 \sigma_y^2 + y^2 \sigma_x^2}}{r^2}$$
 
-Note that $\sigma_{\Delta\phi}$ is algebraically identical to the prototype expression $\frac{|y/x|}{1 + (y/x)^2}\sqrt{(\sigma_y/y)^2 + (\sigma_x/x)^2}$, while eliminating removable `0/0` singularities when $x = 0$ or $y = 0$.
+Note that $\sigma_{\Delta\phi}$ is algebraically identical to the prototype expression $\frac{|y/x|}{1 + (y/x)^2}\sqrt{(\sigma_y/y)^2 + (\sigma_x/x)^2}$ for $r > 0$, while avoiding removable `0/0` divisions along the coordinate axes $x = 0$ or $y = 0$ via unit-vector normalization $(u_x, u_y) = (x/r, y/r)$. At the genuine polar-coordinate singularity $r = 0$, phase is physically undefined: `TemplatedMatchedFilter` explicitly sets $\Delta\phi = \mathrm{NaN}$, $\sigma_{\Delta\phi} = \mathrm{NaN}$, `phase_defined = False`, and assigns the strictly positive quadrature RMS uncertainty $\sigma_{\hat{h}_0} = \sqrt{\tfrac{1}{2}(\sigma_x^2 + \sigma_y^2)}$ (so $\mathrm{SNR} = 0$ and undefined-phase pulsars are excluded from ensemble timing averages rather than assigned fabricated zero errors).
 
 ### Phase & Timing-Offset Sign Convention
 If the detector signal carries a constant phase offset $+\Delta\phi$ relative to the noiseless template ($\tilde{x}_n = \tilde{h}_n e^{+i\Delta\phi} + \tilde{n}_n$), then:
