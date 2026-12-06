@@ -263,7 +263,9 @@ class TestTemplatedMatchedFilter:
             expected_ratio,
             rtol=1e-12,
         )
-        np.testing.assert_allclose(res_ddof0.h0_cos_cum, res_ddof1.h0_cos_cum, rtol=1e-12)
+        np.testing.assert_allclose(
+            res_ddof0.h0_cos_cum, res_ddof1.h0_cos_cum, rtol=1e-12, atol=0.0
+        )
 
     def test_binary_pulsar_coherent_template_recovery_with_eccentricity(self) -> None:
         """Eccentric Keplerian binary templates recover h0 and +18 us timing offset."""
@@ -499,4 +501,4 @@ class TestTemplatedMatchedFilter:
         asym = logsafe_asymmetric_yerr(y, sigma)
         assert asym.shape == (2, 2)
         assert np.all((y - asym[0]) > 0.0)
-        np.testing.assert_allclose(asym[1], sigma)
+        np.testing.assert_allclose(asym[1], sigma, rtol=1e-12, atol=0.0)

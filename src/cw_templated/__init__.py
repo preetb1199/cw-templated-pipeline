@@ -53,7 +53,7 @@ from cw_templated.templates import (
     solve_kepler_equation,
 )
 
-__version__ = "1.1.1"
+__version__ = "1.1.2"
 
 __all__ = [
     "ARCHIVE_FORMAT_VERSION",

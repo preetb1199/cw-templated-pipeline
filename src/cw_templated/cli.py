@@ -32,6 +32,7 @@ from cw_templated.pipeline import (
     atomic_save_epoch_shard,
     audit_archive_directory,
     backfill_missing_templates_from_real_shards,
+    iter_calendar_dates,
     load_and_analyze_archive,
     run_ensemble_analysis,
     shard_path_for,
@@ -337,9 +338,11 @@ def run_simulate_archive(
 
     dates_used = sorted({_gps_to_utc_date(g) for g in gps_epochs})
     start_date, end_date = dates_used[0], dates_used[-1]
-    expected_epochs_by_date: dict[str, list[int]] = {}
+    expected_epochs_by_date: dict[str, list[int]] = {
+        d.isoformat(): [] for d in iter_calendar_dates(start_date, end_date)
+    }
     for g in gps_epochs:
-        expected_epochs_by_date.setdefault(_gps_to_utc_date(g).isoformat(), []).append(g)
+        expected_epochs_by_date[_gps_to_utc_date(g).isoformat()].append(g)
 
     for det in detectors:
         det_seg_dir = seg_root / det.value
@@ -530,7 +533,18 @@ def build_parser() -> argparse.ArgumentParser:
         "--manifest",
         type=Path,
         default=None,
-        help="Optional JSON manifest with expected_epochs_by_date for authoritative completeness.",
+        help=(
+            "Optional JSON manifest with expected_epochs_by_date for authoritative completeness "
+            "(include [] for confirmed empty days; absent dates remain unverified)."
+        ),
+    )
+    p_aud.add_argument(
+        "--require-complete-manifest",
+        action="store_true",
+        help=(
+            "Fail with exit code 2 if any date in [start_date, end_date] is absent "
+            "from --manifest."
+        ),
     )
     p_aud.add_argument("--json-out", type=Path, default=None)
 
@@ -673,6 +687,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         pids,
                         tsft_sec=cfg.sft.tsft_seconds,
                         expected_epochs_by_date=expected_by_date,
+                        require_complete_manifest=args.require_complete_manifest,
                     )
                     counts = {st.value: 0 for st in DayAuditStatus}
                     for r in recs:

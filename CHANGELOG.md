@@ -3,6 +3,13 @@
 All notable changes to `cw-templated-pipeline` are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [1.1.2] - 2026-12-06
+
+### Targeted Closure Hardening
+- **Authoritative Manifest Contract (`pipeline.py`, `cli.py`, `docs/data_formats.md`):** Explicitly separated calendar dates confirmed empty in `expected_epochs_by_date` (`manifest[day] == []` → `AuditMode.AUTHORITATIVE`, `DayAuditStatus.EMPTY_UPSTREAM`) from dates absent from the manifest (`AuditMode.SELF_CONSISTENCY`, `DayAuditStatus.UNVERIFIED_EMPTY`, or `ValueError` via `require_complete_manifest=True` / `--require-complete-manifest`). `cw-templated simulate` now populates every calendar date in `[start_date, end_date]` inside `simulation_manifest.json`.
+- **Legacy Archive Partial-Backfill Provenance Protection (`pipeline.py`):** Hardened `backfill_day_templates` and `_check_template_metadata_compatibility` so partial backfills of legacy template shards lacking `__meta__.npy` (or missing `backend`/`pulsar_fingerprint`) refuse by default rather than silently attributing the newly selected backend and pulsar fingerprint to untouched legacy templates; passing `overwrite_conflicts=True` regenerates the full shard cleanly with truthful provenance.
+- **Strain-Scale Test Tolerances (`tests/`):** Added explicit `abs=0.0` / `atol=0.0` to strain-scale and sub-`1e-12` assertions (`test_audit_regressions.py`, `test_pipeline_and_segments.py`, `test_matched_filter.py`) so default absolute tolerances (`1e-12` / `1e-8`) cannot mask errors on `O(10^-24)` strain amplitudes, and added targeted regression tests for both the authoritative manifest contract and legacy partial-backfill provenance protection.
+
 ## [1.1.1] - 2026-12-06
 
 ### Scientific, Mathematical & Physical Correctness Hardening

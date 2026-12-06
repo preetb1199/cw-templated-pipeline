@@ -200,7 +200,9 @@ class TestArchiveAndParallelPipeline:
             atomic_save_epoch_shard(shard, {g: slc}, fsync=True)
             loaded, status = safe_load_epoch_shard(shard)
             assert status == "ok" and loaded is not None
-            np.testing.assert_allclose(loaded[g].fourier_data, slc.fourier_data, rtol=1e-14)
+            np.testing.assert_allclose(
+                loaded[g].fourier_data, slc.fourier_data, rtol=1e-14, atol=0.0
+            )
             np.testing.assert_array_equal(loaded[g].bin_indices, slc.bin_indices)
 
             # Bad shape must fail without leaving orphaned .tmp.npz files behind
@@ -227,7 +229,7 @@ class TestArchiveAndParallelPipeline:
             s_parallel.weighted_time_offset_us, rel=1e-14
         )
         for r1, r2 in zip(s_serial.results, s_parallel.results, strict=True):
-            assert r1.final_h0 == pytest.approx(r2.final_h0, rel=1e-14)
+            assert r1.final_h0 == pytest.approx(r2.final_h0, rel=1e-14, abs=0.0)
             assert r1.final_phase_rad == pytest.approx(r2.final_phase_rad, rel=1e-14)
 
     def test_slice_narrowband_spectrum_handles_arange_overshoot(self) -> None:
