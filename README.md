@@ -1,186 +1,178 @@
-# Coherent Frequency-Domain Templated Matched-Filter Pipeline for O4 Continuous-Wave Verification
+# `cw-templated-pipeline`
+
+### Coherent Frequency-Domain Templated Matched-Filter Pipeline for LIGO O4 Continuous-Wave Hardware-Injection Verification
 
 [![CI](https://github.com/preetb1199/cw-templated-pipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/preetb1199/cw-templated-pipeline/actions/workflows/ci.yml)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue.svg)](pyproject.toml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Typed: Strict](https://img.shields.io/badge/typing-mypy%20strict-informational.svg)](pyproject.toml)
+[![Python 3.10–3.13](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-blue.svg)](https://www.python.org/)
+[![Typed: mypy strict](https://img.shields.io/badge/typing-mypy%20strict-brightgreen.svg)](https://mypy-lang.org/)
+[![CQG DOI](https://img.shields.io/badge/CQG%202026-10.1088%2F1361--6382%2Fae7adb-006699.svg)](https://doi.org/10.1088/1361-6382/ae7adb)
+[![arXiv:2601.09918](https://img.shields.io/badge/arXiv-2601.09918-b31b1b.svg)](https://arxiv.org/abs/2601.09918)
+[![License: MIT](https://img.shields.io/badge/code%20license-MIT-yellow.svg)](LICENSE)
 
-A modular, high-throughput scientific computing framework implementing the **Coherent Frequency-Domain Templated Matched-Filter Method** used to verify Continuous-Wave (CW) pulsar injections across the LIGO **O4 Observing Run** (`H1` Hanford & `L1` Livingston, isolated and binary neutron-star waveforms, `Ungated` vs. `Gated` glitch-mitigated strain streams).
+**`cw-templated-pipeline`** is the open-source research software package implementing the **Coherent Frequency-Domain Templated Matched-Filter Method** developed during my Ph.D. research at the University of Michigan for daily and cumulative verification of continuous-wave (CW) gravitational-wave hardware injections in the **Advanced LIGO Hanford (H1) and Livingston (L1)** interferometers during the **O4 observing run**.
 
-> **Data & Reproducibility Note:** This repository contains **zero proprietary interferometer datasets**. It ships with a standalone, physics-based `AnalyticCWSimulatorBackend` (modeling WGS84 interferometer antenna patterns $F_+(t), F_\times(t)$, Earth orbital Doppler modulation, binary Keplerian Rømer delays, O4-scale noise ASD, and non-Gaussian transient glitches) alongside a production `LALPulsarTemplateBackend` adapter for IGWN SFT archives. Every plot and benchmark below can be reproduced on any laptop in seconds with `cw-templated demo`.
-
----
-
-## Why the Templated Matched-Filter Method?
-
-Continuous gravitational waves from rapidly spinning non-axisymmetric neutron stars are quasi-monochromatic signals with strain amplitudes $h_0 \sim 10^{-25}\text{--}10^{-23}$ buried orders of magnitude beneath the instantaneous interferometer noise floor. Over a multi-month observing run, the signal frequency is continuously modulated by:
-1. **Intrinsic pulsar spin-down** $\dot{f}_1 (t - t_{\text{ref}})$,
-2. **Earth's sidereal rotation** via time-varying beam-pattern functions $F_+(t; \alpha, \delta, \psi)$ and $F_\times(t; \alpha, \delta, \psi)$,
-3. **Solar-system barycentric Rømer Doppler shifts** $\vec{v}_\oplus(t)\cdot\hat{n}/c$, and
-4. **Relativistic / Keplerian binary orbital motion** for pulsars in binary systems.
-
-Rather than relying on incoherent power-excess statistics that discard phase information, the **Templated Method** synthesizes an exact, noiseless, phase-coherent Short Fourier Transform (SFT) signal template $\tilde{h}_n(f)$ for every active science epoch $n$ and performs complex inner-product matched filtering against narrowband detector SFTs $\tilde{x}_n(f)$. This achieves:
-- **Optimal coherent $\sqrt{T_{\text{obs}}}$ SNR accumulation** across thousands of 1800-second SFTs,
-- **Simultaneous amplitude & phase calibration** via in-phase ($\hat{h}_{0,\cos}$) and quadrature ($\hat{h}_{0,\sin}$) decomposition,
-- **Sub-microsecond interferometer timing verification** ($\Delta t = \Delta\phi / 2\pi f_0$), and
-- **Local non-stationary noise resilience** via sliding off-source sideband PSD estimation and inverse-Tukey glitch gating.
+> **Associated Peer-Reviewed Publication (Gold Open Access — CC BY 4.0):**
+> P. Baxi, J. Leviton, E. Morag, M. Pitkin, and K. Riles, *"Monitoring of continuous-wave hardware injections in LIGO interferometers during the O4 observing run"*, ***Classical and Quantum Gravity* 43 (13), 135019 (2026)**.
+> **DOI:** [10.1088/1361-6382/ae7adb](https://doi.org/10.1088/1361-6382/ae7adb) | **Preprint:** [arXiv:2601.09918](https://arxiv.org/abs/2601.09918)
 
 ---
 
-## Architecture Overview
+## Published LIGO O4a Research Results
 
-```mermaid
-flowchart LR
-    subgraph Ingestion["1. SFT Ingestion & Segment Indexing"]
-        SFT["Upstream 1800s SFTs<br/>(H1 / L1, Gated & Ungated)"]
-        SEG["Active Injection Segments<br/>O(N log M) Coalesced Index"]
-        NB["Narrowband Slicer (±1 Hz)<br/>Atomic .npz Shards"]
-        SFT --> NB
-        SEG --> NB
-    end
+> **Operational Pipeline vs. Public Package:** The peer-reviewed LIGO O4a quantitative measurements and Figures 1–9, 17, and 19 below were produced using the **original operational LIGO O4 cluster pipeline** operating on authorized H1/L1 SFT archives and LALSuite templates. This public repository (`cw_templated`) is the **refactored, standalone, typed Python re-implementation** of the templated matched-filter methodology, verified locally and in CI on 100% synthetic workloads, Monte Carlo calibration tests, and mocked LALSuite interface tests (live LALSuite/IGWN SFT ingestion is optional and skipped in standard CI environments where `lalpulsar` is not installed).
 
-    subgraph Synthesis["2. Coherent Template Synthesis"]
-        ISO["Isolated CW Engine<br/>Spin-down + Sidereal F+, Fx + Barycenter"]
-        BIN["Binary CW Engine<br/>Keplerian Orbital Rømer Modulation"]
-        TMPL["Noiseless Template SFTs h̃_n(f)"]
-        ISO --> TMPL
-        BIN --> TMPL
-    end
+During the LIGO **O4a** observing epoch (`2023-05-24` to `2024-01-16`), **18 simulated CW neutron-star sources** (`16` isolated + `2` Scorpius X-1-like circular binaries spanning `12.43–2991.09 Hz` and `h_0 ∈ [3.2 × 10⁻²⁶, 2.65 × 10⁻²⁴]`) were continuously actuated onto the H1 and L1 test masses via photon calibrators. By coherently projecting narrowband `1800 s` Short Fourier Transforms (SFTs) onto phase- and amplitude-modulated signal templates, the templated method validates broadband strain calibration, self-gating integrity, and microsecond timing coherence over **tens of billions of signal cycles** (up to $\sim 10^{11}$ cycles across full observing runs).
 
-    subgraph MatchedFilter["3. Templated Matched-Filter Core"]
-        SUP["99%-Power Spectral Support<br/>Adaptive [b_min, b_max]"]
-        XCORR["Complex Inner Product P_0<br/>+ 2K Off-Source Noise Sidebands"]
-        IVW["O(N) Vectorized Inverse-Variance<br/>Quadrature Estimator (cos / sin)"]
-        TMPL --> SUP --> XCORR --> IVW
-        NB --> XCORR
-    end
+### Ensemble Calibration Accuracy & Microsecond Timing Verification (Published Figs. 6 & 8)
 
-    subgraph Outputs["4. Calibration & Reporting"]
-        MET["Ensemble Calibration Metrics<br/>δh0/h0, Δφ, Δt [μs], χ²_ν"]
-        PLT["Publication Plots &<br/>Static HTML5 Portal"]
-        IVW --> MET --> PLT
-    end
-```
+![Published LIGO O4a Fractional Amplitude Deviation in H1 and L1](docs/assets/published_results/o4a_h1_l1_fractional_amplitude_residual.png)
 
----
+*`[Published LIGO O4 Research Result]` — **Figure 6** of Baxi et al., Class. Quantum Grav. **43** (2026) 135019 (CC BY 4.0). Fractional amplitude residuals $\delta h_0 / h_0$ across all 18 O4a hardware injections in H1 (left, weighted mean **`−0.017 ± 0.005`**) and L1 (right, weighted mean **`−0.0227 ± 0.0045`**), cleanly within the `< ~5%` pre-run photon-calibrator actuation uncertainty.*
 
-## Mathematical Formulation
+![Published LIGO O4a Equivalent Timing Offset in H1 and L1](docs/assets/published_results/o4a_h1_l1_timing_offset_18_injections.png)
 
-For each valid SFT epoch $n \in \{1, \dots, N\}$ of duration $T_{\text{SFT}} = 1800\,\text{s}$ ($\Delta f = 1/T_{\text{SFT}}$):
+*`[Published LIGO O4 Research Result]` — **Figure 8** of Baxi et al., Class. Quantum Grav. **43** (2026) 135019 (CC BY 4.0). Equivalent interferometer timing offsets $\Delta t = \Delta\phi / (2\pi f)$ across all 18 O4a injections in H1 (left, **`−3.1 ± 0.8 µs`**) and L1 (right, **`−5.8 ± 0.7 µs`**), well within the `< 15 µs` actuation timing budget and an order of magnitude below one `~61 µs` LIGO controls/DAQ clock cycle.*
 
-### 1. Adaptive 99%-Power Spectral Support
-Within each narrowband template spectrum $\tilde{h}_n(b)$, Doppler drift and finite-window Dirichlet leakage spread signal energy across several DFT bins. Starting from $b_{\text{peak}} = \arg\max_b |\tilde{h}_n(b)|^2$, `find_spectral_support` greedily expands $[b_{\min}, b_{\max}]$ in $O(B)$ time until at least $\eta = 99\%$ of the template power is captured:
+### Head-to-Head Comparison Across All Three LIGO O4a Monitoring Pipelines (Published Table 3)
 
-$$\frac{\sum_{b=b_{\min}}^{b_{\max}} |\tilde{h}_n(b)|^2}{\sum_{b} |\tilde{h}_n(b)|^2} \ge 0.99$$
+Because the templated method incorporates known injection polarizations $(\cos\iota, \psi)$ directly in the coherent template rather than fitting four correlated parameters, it eliminates the $(h_0, |\cos\iota|)$ anti-correlation and $(\phi_0, \psi)$ near-degeneracy for nearly circularly polarized sources—delivering **~1.8× tighter amplitude uncertainty** and **~1.5×–2.3× tighter timing precision** across O4a (reproduced verbatim from **Table 3** of Baxi et al. 2026):
 
-### 2. Frequency-Domain Matched Filter & Off-Source PSD Estimation
-With Fourier normalization $w = 2 / T_{\text{SFT}}$ and injected reference strain $h_{0,\text{inj}} = A_+ + \sqrt{A_+^2 - A_\times^2}$, the zero-lag complex cross-correlation $P_{0,n}$ and template sensitivity norm $\Lambda_n$ are:
+| Monitoring Method | Free Params | H1 Fractional $h_0$ Error | L1 Fractional $h_0$ Error | H1 Timing Offset ($\mu\text{s}$) | L1 Timing Offset ($\mu\text{s}$) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Templated Matched Filter** *(this package)* | `2` | **`−0.017 ± 0.005`** | **`−0.023 ± 0.005`** | **`−3.1 ± 0.8`** | **`−5.8 ± 0.7`** |
+| **$\mathcal{F}$-statistic** *(isolated, `ComputeFstatistic_v2`)* | `4` | `+0.008 ± 0.009` | `−0.036 ± 0.009` | `−4.1 ± 1.8` | `−12.2 ± 1.6` |
+| **Bayesian (`CWInPy`)** *(heterodyned nested sampling)* | `4` | `−0.030 ± 0.009` | `−0.036 ± 0.009` | `−4.6 ± 1.2` | `−8.4 ± 1.1` |
 
-$$P_{0,n} = w^2 \sum_{b=b_{\min}}^{b_{\max}} \tilde{h}_n^*(b)\,\tilde{x}_n(b), \qquad \Lambda_n = \frac{w^2}{h_{0,\text{inj}}^2} \sum_{b=b_{\min}}^{b_{\max}} |\tilde{h}_n(b)|^2$$
+![Published LIGO O4a Three-Method Relative Amplitude Precision Comparison](docs/assets/published_results/o4a_three_method_h0_comparison_magnified.png)
 
-To capture non-stationary detector noise without signal contamination, the template is cross-correlated against $2K$ disjoint adjacent frequency sidebands ($k \in \{-K, \dots, -1, +1, \dots, +K\}$, $L_n = b_{\max} - b_{\min} + 1$):
+*`[External Comparison Result]` — **Figure 17** of Baxi et al. (2026, CC BY 4.0; co-authored with J. Leviton, E. Morag, M. Pitkin, and K. Riles). Magnified comparison of recovered relative $h_0$ errors across H1 (top) and L1 (bottom) for Templated (green circles), $\mathcal{F}$-statistic (blue triangles), and Bayesian `CWInPy` (red inverted triangles).*
 
-$$P_{k,n} = w^2 \sum_{b=b_{\min}}^{b_{\max}} \tilde{h}_n^*(b)\,\tilde{x}_n(b + k L_n)$$
-
-yielding empirical per-epoch quadrature estimators and uncertainties:
-
-$$\hat{h}_{0,\cos,n} = \frac{\operatorname{Re}(P_{0,n})}{\Lambda_n h_{0,\text{inj}}}, \qquad \sigma_{\cos,n} = \frac{\operatorname{std}_{k \neq 0}\!\left[\operatorname{Re}(P_{k,n})\right]}{\Lambda_n h_{0,\text{inj}}}$$
-
-$$\hat{h}_{0,\sin,n} = \frac{\operatorname{Im}(P_{0,n})}{\Lambda_n h_{0,\text{inj}}}, \qquad \sigma_{\sin,n} = \frac{\operatorname{std}_{k \neq 0}\!\left[\operatorname{Im}(P_{k,n})\right]}{\Lambda_n h_{0,\text{inj}}}$$
-
-### 3. $O(N)$ Coherent Inverse-Variance Accumulation & Calibration Observables
-Across all $N$ epochs, cumulative minimum-variance unbiased linear combinations are computed in $O(N)$ vectorized time:
-
-$$\hat{h}_{0,\cos}^{\text{cum}} = \frac{\sum_{m=1}^{n} \hat{h}_{0,\cos,m}\,\sigma_{\cos,m}^{-2}}{\sum_{m=1}^{n} \sigma_{\cos,m}^{-2}}, \qquad \sigma_{\cos}^{\text{cum}} = \left(\sum_{m=1}^{n} \sigma_{\cos,m}^{-2}\right)^{-1/2}$$
-
-(and identically for $\hat{h}_{0,\sin}^{\text{cum}}, \sigma_{\sin}^{\text{cum}}$), from which the recovered strain amplitude, phase residual, interferometer timing offset, and SNR follow directly:
-
-$$\hat{h}_0 = \sqrt{\left(\hat{h}_{0,\cos}^{\text{cum}}\right)^2 + \left(\hat{h}_{0,\sin}^{\text{cum}}\right)^2}, \qquad \Delta\phi = \operatorname{atan2}\!\left(\hat{h}_{0,\sin}^{\text{cum}},\, \hat{h}_{0,\cos}^{\text{cum}}\right), \qquad \Delta t = \frac{\Delta\phi}{2\pi f_0}$$
+> **Explore the Complete Published O4a Results & All 17 Categorized Figures:**
+> - **[Published LIGO O4a Research Results](docs/research_results.md)** — Full verified quantitative findings, strong vs. weak signal convergence (Inj. 6 vs. Inj. 8), gated vs. ungated validation (Fig. 9), and physical caveats.
+> - **[Scientific Figure Gallery](docs/figure_gallery.md)** — Annotated gallery of all 11 published CQG O4a figures (Figs. 1–9, 17, 19), pipeline architecture, synthetic demonstrations, Monte Carlo validation, and local benchmarks.
+> - **[Figure Provenance & Excluded-Asset Log](docs/figure_provenance.md)** — Licensing (CC BY 4.0 vs. MIT), original plotting script mappings, reproducibility status, and excluded-figures rationale.
 
 ---
 
-## Synthetic Showcase Gallery
+## Pipeline Architecture & Core Engineering Contributions
 
-All figures below are deterministically generated from 100% synthetic data (`scripts/generate_showcase_assets.py`) simulating 12 pulsars (10 isolated + 2 binary systems across $18.5\text{--}910.5\,\text{Hz}$) in O4-scale colored Gaussian noise plus transient instrumental glitches:
+![CW Templated Matched-Filter Pipeline Architecture](docs/assets/architecture/pipeline_architecture.png)
 
-### 1. Multi-Pulsar Coherent Calibration Dashboard (`H1 Gated`)
-![Ensemble Calibration Overview](docs/assets/h1_gated_ensemble_overview.png)
+*`[Pipeline Architecture]` — Vector SVG archived at [`docs/assets/architecture/pipeline_architecture.svg`](docs/assets/architecture/pipeline_architecture.svg) (reproducible via `python scripts/generate_architecture_diagram.py`).*
 
-### 2. Glitch Mitigation: Gated vs. Ungated Recovery & SNR Gain
-![Gated vs Ungated Comparison](docs/assets/h1_gated_vs_ungated.png)
+### Scientific & Computational Highlights
 
-### 3. Single-Pulsar Coherent Quadrature Decomposition & Binary SNR Growth
-| Coherent Quadrature ($\hat{h}_{0,\cos}, \hat{h}_{0,\sin}, \Delta\phi$) | Binary Pulsar Cumulative SNR ($\propto \sqrt{T_{\text{obs}}}$) |
-| :---: | :---: |
-| ![Quadrature Phase](docs/assets/h1_pulsar_04_quadrature_phase.png) | ![Binary Cumulative SNR](docs/assets/h1_pulsar_10_cumulative_snr.png) |
-
----
-
-## Software Engineering Highlights
-
-| Subsystem | Design & Algorithmic Implementation | Module |
-| :--- | :--- | :--- |
-| **Vectorized Matched Filter** | Replaces $O(N^2)$ iterative prefix re-summation with $O(N)$ vectorized `numpy.cumsum` inverse-variance estimators, BLAS inner products, and singularity-free phase error propagation. | `src/cw_templated/matched_filter.py` |
-| **Coalesced Segment Tree** | Merges overlapping GPS science intervals on construction and executes vectorized `numpy.searchsorted` containment queries in $O(N \log M)$ time instead of $O(N \cdot M)$ nested loops. | `src/cw_templated/segments.py` |
-| **Strategy-Pattern Backends** | Clean `TemplateBackend` `Protocol` decoupling downstream analysis from waveform generation (`AnalyticCWSimulatorBackend` for zero-dependency execution vs. `LALPulsarTemplateBackend` for `simulateCW` / `Makefakedata_v5`). | `src/cw_templated/templates.py` |
-| **Crash-Safe Atomic Archive** | Resumable day-level SFT audit state machine (`MISSING`, `PARTIAL`, `COMPLETE`, `CORRUPT`) using PID-scoped atomic `.npz` writes (`os.replace`) with `allow_pickle=False` security. | `src/cw_templated/pipeline.py` |
-| **Log-Safe Visualization & Portal** | Asymmetric positive-clipped logarithmic error bars, collision-free frequency callouts, and a zero-JS responsive static HTML5 dashboard + JSON/TSV exporters. | `src/cw_templated/plotting.py`, `src/cw_templated/reporting.py` |
+- **Coherent Frequency-Domain Matched Filtering (`matched_filter.py`):**
+  - Explicit DFT bin-index and frequency-grid alignment validation between detector and template SFTs, plus `NaN`/`inf` and zero-power guards.
+  - Greedy adaptive **99%-power spectral support** selection (`find_spectral_support`) around the Doppler-shifted instantaneous signal peak.
+  - Separate in-phase ($\Re\{P[k]\}$) and quadrature ($\Im\{P[k]\}$) projections normalized by $\Lambda_k = \sum |s_T[i]|^2 / h_{\text{inj}}^2$, with empirical noise variances from **$2K = 10$ adjacent off-source control bands** ($m = \pm 1, \dots, \pm 5$, configurable `sideband_ddof`).
+  - **Median-scaled $O(N)$ vectorized `cumsum`** inverse-variance accumulation avoiding float64 overflow/underflow at $10^{-25}$ strain scales, singularity-free first-order uncertainty propagation, and low-SNR Ricean regime flagging (`SNR < 3.0`, `LOW_SNR_WARNING_THRESHOLD = 3.0`).
+- **Isolated & Binary Waveform Synthesis (`templates.py`):**
+  - Strategy-pattern `TemplateBackend` protocol supporting an optional **LALSuite / IGWN** adapter (`LALPulsarTemplateBackend`: `CWSimulator` + `Makefakedata_v5`, verified via mocked unit tests in CI; live `lalpulsar` execution requires an IGWN environment) alongside a zero-LALSuite standalone simulator (`AnalyticCWSimulatorBackend`) with JKS98 sidereal antenna patterns, circular-orbit solar Rømer shifts, and a **vectorized Newton-Raphson Kepler solver** (`solve_kepler_equation`, `< 10⁻¹³ rad` residual) for arbitrary orbital eccentricities (see [Scope & Limitations](docs/limitations.md) for differences vs. full JPL DE405 relativistic barycentering).
+  - Controlled **paired baseband time-domain transient glitch injection and smooth inverse-Tukey gating** (`build_inverse_tukey_gate`, `simulate_paired_observation_datasets`) on identical synthetic signal+noise realizations for algorithmic gated-vs-ungated verification.
+- **Research Software Engineering (`segments.py`, `pipeline.py`, `reporting.py`, `cli.py`):**
+  - Coalesced **$O(N \log M)$ `SegmentIndex`** interval bisection replacing brute-force segment scans.
+  - **Pickle-free, atomic `.npz` archive persistence** (`allow_pickle=False` + unique temp files + POSIX `os.replace` + optional `fsync`), timestamp-level archive auditing, idempotent daily backfill, and `ProcessPoolExecutor` parallelism.
+  - Zero-JS responsive **HTML5 monitoring portal** with per-pulsar detail subpages and machine-readable JSON/TSV/CSV exports.
+  - Strictly typed (`mypy --strict`, zero `# type: ignore`, PEP 561 `py.typed`), standards-compliant TOML configuration (`tomllib`/`tomli`), and CI-verified on synthetic and mocked tests across **Python 3.10, 3.11, 3.12, and 3.13** on Linux and macOS.
 
 ---
 
-## Quickstart
+## Quickstart & Standalone Synthetic Demonstration
 
-### 1. Installation
+Because actual LIGO O4 strain SFTs are not redistributed in public repositories, `cw-templated-pipeline` includes a **100% synthetic standalone workflow** so any researcher can install, run, validate, and benchmark the complete matched-filter, gating, plotting, and HTML5 portal pipeline locally in seconds.
+
+### Installation
+
 ```bash
+# Clone the repository
 git clone https://github.com/preetb1199/cw-templated-pipeline.git
 cd cw-templated-pipeline
+
+# Install core package + publication visualization dependencies
+pip install -e ".[viz]"
+
+# Optional: developer & test toolchain (pytest, ruff, mypy, scipy)
 pip install -e ".[viz,dev]"
+
+# Optional: IGWN / LALSuite adapter dependencies (for authorized LIGO SFT archives; not verified live in standard CI)
+pip install -e ".[viz,igwn]"
 ```
 
-*(For LIGO IGWN cluster environments with LALSuite SFT archives, install `pip install -e ".[igwn]"`.)*
+### One-Command Synthetic End-to-End Demo
 
-### 2. Run the Standalone Synthetic O4 Showcase
 ```bash
-cw-templated demo --output-dir ./demo_output --epochs 96 --workers 4
+# Run deterministic 100%-synthetic paired H1/L1 Gated & Ungated pipeline
+cw-templated demo --output-dir ./demo_output --epochs 120 --seed 2026 --glitch-rate 0.25
 ```
-This synthesizes `H1` and `L1` observations across both `Ungated` and `Gated` streams, runs parallel templated matched filtering across 12 isolated and binary pulsars, prints calibration summary tables to the terminal, and writes publication PNG plots plus `./demo_output/index.html`.
 
-### 3. Run the Test & Verification Suite
-```bash
-pytest -v
-# or with zero third-party test dependencies:
-PYTHONPATH=src python3 -m unittest discover -s tests -v
-```
+This generates compressed `.npz` archives, per-pulsar diagnostics, ensemble calibration plots, gated-vs-ungated comparisons, JSON/TSV/CSV tables, and an interactive static HTML5 portal at `./demo_output/portal/index.html`—all unmistakably tagged `[SYNTHETIC]`:
+
+| `[Synthetic Demonstration]` Ensemble Overview (`seed = 2026`) | `[Statistical Validation]` 200-Trial Monte Carlo Pull Calibration |
+| :---: | :---: |
+| ![Synthetic Ensemble Calibration Overview](docs/assets/synthetic_validation/h1_gated_ensemble_overview.png) | ![Synthetic Monte Carlo Statistical Validation](docs/assets/synthetic_validation/monte_carlo_validation.png) |
+
+*Strictly synthetic local outputs (zero real LIGO data). Left: 12 synthetic pulsars (`10` isolated + `2` binary, `120` SFTs, smooth inverse-Tukey gating; $\langle \delta h_0/h_0 \rangle = +0.0013 \pm 0.0044$, $\chi^2_\nu = 1.18$). Right: 200-trial independent Gaussian Monte Carlo verifying unbiased pulls ($\bar{z} \in [-0.10, -0.06]$, $s_z \in [0.98, 1.01]$ vs. large-$N$ asymptotic dispersion $\sqrt{49/45} \approx 1.04$) and coherent $\mathrm{SNR} \propto \sqrt{N_{\text{SFT}}}$ scaling. See [Statistical Validation](docs/validation.md).*
+
+### CLI Subcommands (`cw-templated`)
+
+| Command | Purpose |
+| :--- | :--- |
+| `cw-templated demo` | End-to-end 100%-synthetic paired H1/L1 Gated & Ungated showcase + HTML5 portal |
+| `cw-templated validate-config` | Validate TOML pipeline configuration and print resolved parameters |
+| `cw-templated simulate` | Generate deterministic synthetic `.npz` real/template SFT archives + catalog JSON |
+| `cw-templated audit-archive` | Audit `.npz` daily archive completeness at individual GPS-epoch granularity |
+| `cw-templated backfill-archive` | Idempotently synthesize missing template epochs in an existing archive |
+| `cw-templated analyze` | Execute coherent matched-filter recovery on an `.npz` archive and export JSON/TSV/CSV |
+| `cw-templated report` | Render publication plots (PNG + SVG) and static HTML5 monitoring portal from analysis outputs |
+| `cw-templated benchmark` | Run local computational & memory scaling benchmarks (`docs/benchmarks.md`) |
 
 ---
 
-## Repository Structure
+## Measured Local Computational Performance
 
-```text
-cw-templated-pipeline/
-├── .github/workflows/ci.yml          # Matrix CI (Python 3.10–3.12, Ruff, Mypy, Pytest, Demo)
-├── configs/example_pipeline.toml     # Environment-agnostic declarative pipeline config
-├── docs/assets/                      # Synthetic showcase plots rendered for README
-├── scripts/
-│   └── generate_showcase_assets.py   # Deterministic synthetic figure generator
-├── src/cw_templated/
-│   ├── __init__.py                   # Public typed API surface
-│   ├── cli.py                        # `cw-templated` subcommand CLI
-│   ├── config.py                     # Immutable TOML & programmatic configuration
-│   ├── matched_filter.py             # Core O(N) coherent templated matched-filter engine
-│   ├── models.py                     # Frozen dataclasses (PulsarInjection, SFTBandSlice, ...)
-│   ├── pipeline.py                   # Atomic .npz shard I/O, auditor & parallel orchestrator
-│   ├── plotting.py                   # Publication-grade Matplotlib visualization suite
-│   ├── reporting.py                  # Static HTML5 portal, TSV table & JSON exporters
-│   ├── segments.py                   # O(N log M) coalesced GPS interval index
-│   └── templates.py                  # Standalone NumPy & LALPulsar template backends
-├── tests/
-│   ├── test_matched_filter.py        # Quadrature algebra, binary Doppler & gating SNR tests
-│   └── test_pipeline_and_segments.py # Interval tree, atomic backfill & sanitization tests
-├── LICENSE                           # MIT License
-└── pyproject.toml                    # PEP 621 build, Ruff & strict Mypy configuration
+All local scaling benchmarks (`cw-templated benchmark --seed 2026`, Apple Silicon `arm64`, Python `3.12.8`, NumPy `2.5.5`) are strictly separated from LIGO production-cluster execution and documented in [Performance Benchmarks](docs/benchmarks.md):
+
+![Measured Local Performance Benchmarks](docs/assets/benchmarks/benchmark_scaling.png)
+
+- **Vectorized $O(N)$ `cumsum` IVW:** **`900×`** speedup over naive $O(N^2)$ prefix loops at $N = 10{,}000$ SFTs (`0.16 ms` vs. `146 ms`).
+- **Coalesced $O(N \log M)$ `SegmentIndex`:** **`1,313×`** speedup over brute-force segment scans at $N = 5{,}000$ queries (`0.31 ms` vs. `412 ms`).
+- **Matched-Filter Throughput & Footprint:** **`~0.79 ms/SFT`** (~`1,260 SFTs/s` single-core) with **`< 0.2 MB`** peak traced working memory.
+
+---
+
+## Documentation Map
+
+| Topic | Documentation |
+| :--- | :--- |
+| **Published LIGO O4a Research** | [Research Results](docs/research_results.md) · [Scientific Figure Gallery](docs/figure_gallery.md) · [Publications & Attribution](docs/publications.md) · [Figure Provenance](docs/figure_provenance.md) |
+| **Physics & Mathematics** | [Scientific Background](docs/scientific_background.md) · [Mathematical Formulation](docs/mathematical_formulation.md) · [Scope & Limitations](docs/limitations.md) |
+| **Engineering & Usage** | [Software Architecture](docs/architecture.md) · [Configuration Reference](docs/configuration.md) · [Data Formats](docs/data_formats.md) · [Tutorial](docs/tutorial.md) · [Notebook](notebooks/synthetic_cw_tutorial.ipynb) |
+| **Verification & IGWN** | [Statistical Validation](docs/validation.md) · [Performance Benchmarks](docs/benchmarks.md) · [Reproducibility](docs/reproducibility.md) · [IGWN / LALSuite Integration](docs/igwn_integration.md) |
+
+---
+
+## Citation, Acknowledgments & Licensing
+
+If you use this software or reference the coherent templated matched-filter results, please cite:
+
+```bibtex
+@article{Baxi2026CQG,
+  author        = {Baxi, Preet and Leviton, Jessica and Morag, Eilam and Pitkin, Matthew and Riles, Keith},
+  title         = {Monitoring of continuous-wave hardware injections in {LIGO} interferometers during the {O4} observing run},
+  journal       = {Classical and Quantum Gravity},
+  year          = {2026},
+  volume        = {43},
+  number        = {13},
+  pages         = {135019},
+  doi           = {10.1088/1361-6382/ae7adb},
+  url           = {https://doi.org/10.1088/1361-6382/ae7adb},
+  eprint        = {2601.09918},
+  archivePrefix = {arXiv},
+  primaryClass  = {astro-ph.IM}
+}
 ```
 
-## License
-
-Released under the [MIT License](LICENSE).
+- **Acknowledgments:** This research was supported in part by National Science Foundation Awards **`PHY-2110181`** and **`PHY-2408883`**, and is based upon work supported by NSF's LIGO Laboratory (`PHY-0757058`, `PHY-0823459`). See [Publications & Attribution](docs/publications.md) for complete facility and collaborator acknowledgments.
+- **Licensing:** Source code, tests, documentation, and synthetic/benchmark assets are released under the **MIT License** ([`LICENSE`](LICENSE)). Published LIGO O4a figures in `docs/assets/published_results/` are unmodified excerpts from Baxi et al. (*Class. Quantum Grav.* **43**, 135019, 2026) licensed under **CC BY 4.0** ([creativecommons.org/licenses/by/4.0](https://creativecommons.org/licenses/by/4.0/)).
+- **Privacy & Data Governance:** Zero proprietary LIGO strain data, SFTs, calibration files, restricted injection `.cfg` catalogs, unpublished dissertation chapters, or cluster paths are included in this repository (enforced automatically in CI).

@@ -3,15 +3,23 @@
 from __future__ import annotations
 
 import datetime
-from collections.abc import Iterable, Mapping
+import math
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TypeVar
+from typing import Any, Literal, TypeVar
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 T = TypeVar("T")
+
+IntervalInput = (
+    NDArray[np.floating[Any]]
+    | NDArray[np.integer[Any]]
+    | Sequence[Sequence[float]]
+    | Iterable[tuple[float, float]]
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,13 +39,16 @@ class SegmentIndex:
     @classmethod
     def from_intervals(
         cls,
-        intervals: ArrayLike | Iterable[tuple[float, float]],
+        intervals: IntervalInput,
         *,
         strict_bounds: bool = False,
     ) -> SegmentIndex:
         """Build a merged, non-overlapping SegmentIndex from raw `[start, end]` pairs."""
-        raw = list(intervals) if not isinstance(intervals, np.ndarray) else intervals
-        arr = np.asarray(raw, dtype=np.float64)
+        if isinstance(intervals, np.ndarray):
+            arr = np.asarray(intervals, dtype=np.float64)
+        else:
+            arr = np.asarray(list(intervals), dtype=np.float64)
+
         if arr.size == 0:
             return cls(
                 starts=np.empty(0, dtype=np.float64),
@@ -51,8 +62,9 @@ class SegmentIndex:
         elif arr.ndim != 2 or arr.shape[1] < 2:
             raise ValueError(f"Expected (M, 2) interval array, got shape {arr.shape}")
 
-        # Discard degenerate or sentinel placeholder rows such as [0, 0] where end <= start
-        valid = arr[:, 1] > arr[:, 0]
+        # Discard non-finite rows and degenerate/sentinel rows such as [0, 0] where end <= start
+        finite_rows = np.isfinite(arr[:, 0]) & np.isfinite(arr[:, 1])
+        valid = finite_rows & (arr[:, 1] > arr[:, 0])
         arr = arr[valid, :2]
         if arr.shape[0] == 0:
             return cls(
@@ -88,6 +100,22 @@ class SegmentIndex:
         )
 
     @classmethod
+    def from_file(
+        cls,
+        segment_file: str | Path,
+        *,
+        strict_bounds: bool = False,
+    ) -> SegmentIndex:
+        """Load a single two-column GPS segment text file (`start_gps end_gps`)."""
+        path = Path(segment_file)
+        if not path.is_file() or path.stat().st_size == 0:
+            return cls.from_intervals([], strict_bounds=strict_bounds)
+        loaded = np.loadtxt(path, dtype=np.float64, ndmin=2)
+        if loaded.size < 2:
+            return cls.from_intervals([], strict_bounds=strict_bounds)
+        return cls.from_intervals(loaded[:, :2], strict_bounds=strict_bounds)
+
+    @classmethod
     def from_directory(
         cls,
         segments_dir: str | Path,
@@ -114,7 +142,7 @@ class SegmentIndex:
                         continue
             try:
                 loaded = np.loadtxt(txt_file, dtype=np.float64, ndmin=2)
-                if loaded.size >= 2:
+                if loaded.size >= 2 and loaded.shape[1] >= 2:
                     chunks.append(loaded[:, :2])
             except ValueError:
                 continue
@@ -122,6 +150,12 @@ class SegmentIndex:
         if not chunks:
             return cls.from_intervals([], strict_bounds=strict_bounds)
         return cls.from_intervals(np.vstack(chunks), strict_bounds=strict_bounds)
+
+    def to_intervals(self) -> NDArray[np.float64]:
+        """Return coalesced intervals as an `(M, 2)` float64 array."""
+        if self.starts.size == 0:
+            return np.empty((0, 2), dtype=np.float64)
+        return np.column_stack((self.starts, self.ends))
 
     @property
     def n_segments(self) -> int:
@@ -140,34 +174,39 @@ class SegmentIndex:
         Vectorized binary-search query returning True for each GPS epoch whose full
         SFT integration window `[t, t + tsft_sec]` lies inside an active segment.
         """
+        if not math.isfinite(tsft_sec) or tsft_sec <= 0.0:
+            raise ValueError(f"tsft_sec must be finite and > 0, got {tsft_sec}")
+
         t = np.asarray(gps_epochs, dtype=np.float64)
         scalar_input = t.ndim == 0
         t_1d = np.atleast_1d(t)
 
         if self.starts.size == 0 or t_1d.size == 0:
-            out = np.zeros_like(t_1d, dtype=np.bool_)
-            return out.squeeze() if scalar_input else out
+            empty_out: NDArray[np.bool_] = np.zeros(t_1d.shape, dtype=np.bool_)
+            return np.asarray(empty_out.squeeze(), dtype=np.bool_) if scalar_input else empty_out
 
         # Locate the rightmost segment whose start precedes (or equals) each query epoch
-        side = "left" if self.strict_bounds else "right"
+        side: Literal["left", "right"] = "left" if self.strict_bounds else "right"
         idx = np.searchsorted(self.starts, t_1d, side=side) - 1
-        valid_idx = idx >= 0
+        valid_idx = np.isfinite(t_1d) & (idx >= 0)
         safe_idx = np.clip(idx, 0, self.starts.size - 1)
 
         if self.strict_bounds:
-            in_seg = (
+            in_seg: NDArray[np.bool_] = np.asarray(
                 valid_idx
                 & (t_1d > self.starts[safe_idx])
-                & ((t_1d + tsft_sec) < self.ends[safe_idx])
+                & ((t_1d + tsft_sec) < self.ends[safe_idx]),
+                dtype=np.bool_,
             )
         else:
-            in_seg = (
+            in_seg = np.asarray(
                 valid_idx
                 & (t_1d >= self.starts[safe_idx])
-                & ((t_1d + tsft_sec) <= self.ends[safe_idx])
+                & ((t_1d + tsft_sec) <= self.ends[safe_idx]),
+                dtype=np.bool_,
             )
 
-        return in_seg.squeeze() if scalar_input else in_seg
+        return np.asarray(in_seg.squeeze(), dtype=np.bool_) if scalar_input else in_seg
 
     def filter_epoch_dict(
         self, data_by_gps: Mapping[int, T], tsft_sec: float = 1800.0

@@ -1,13 +1,14 @@
 [build-system]
-requires = ["setuptools>=68.0", "wheel"]
+requires = ["setuptools>=77.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "cw-templated-pipeline"
-version = "1.0.0"
-description = "Coherent Frequency-Domain Templated Matched-Filter Pipeline for LIGO O4 Continuous-Wave Hardware Injection Verification"
+version = "1.1.0"
+description = "A reproducible scientific computing framework for coherent frequency-domain matched filtering and LIGO O4 continuous-wave hardware-injection verification."
 readme = "README.md"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 authors = [
     { name = "Preet Baxi" }
@@ -18,28 +19,35 @@ keywords = [
     "continuous-waves",
     "matched-filtering",
     "signal-processing",
-    "pulsars",
     "scientific-computing",
+    "numerical-methods",
+    "statistical-inference",
+    "astronomy",
+    "astrophysics",
+    "reproducible-research",
 ]
 classifiers = [
-    "Development Status :: 5 - Production/Stable",
+    "Development Status :: 4 - Beta",
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Scientific/Engineering :: Astronomy",
     "Topic :: Scientific/Engineering :: Physics",
+    "Typing :: Typed",
 ]
 dependencies = [
     "numpy>=1.24.0",
+    "tomli>=2.0.1; python_version < '3.11'",
 ]
 
 [project.optional-dependencies]
 viz = [
     "matplotlib>=3.7.0",
-    "astropy>=5.3.0",
 ]
 igwn = [
     "lalsuite>=7.15",
@@ -48,14 +56,19 @@ igwn = [
 ]
 dev = [
     "pytest>=7.4.0",
+    "pytest-cov>=4.1.0",
     "ruff>=0.4.0",
     "mypy>=1.8.0",
+    "build>=1.0.0",
+    "scipy>=1.10.0",
 ]
 
 [project.urls]
 Homepage = "https://github.com/preetb1199/cw-templated-pipeline"
 Repository = "https://github.com/preetb1199/cw-templated-pipeline"
 Issues = "https://github.com/preetb1199/cw-templated-pipeline/issues"
+Publication = "https://doi.org/10.1088/1361-6382/ae7adb"
+Preprint = "https://arxiv.org/abs/2601.09918"
 
 [project.scripts]
 cw-templated = "cw_templated.cli:main"
@@ -63,9 +76,16 @@ cw-templated = "cw_templated.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+cw_templated = ["py.typed"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+markers = [
+    "slow: longer-running Monte Carlo or end-to-end validation tests",
+    "igwn: optional integration tests requiring LALSuite (lalpulsar)",
+]
 
 [tool.ruff]
 line-length = 100
@@ -78,3 +98,4 @@ select = ["E", "F", "I", "B", "UP"]
 python_version = "3.10"
 strict = true
 ignore_missing_imports = true
+warn_unused_configs = true
