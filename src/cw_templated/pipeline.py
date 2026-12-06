@@ -388,6 +388,77 @@ def audit_archive_day(
     )
 
 
+def _audit_self_consistency_day(
+    archive_root: Path,
+    detector: Detector,
+    gating_mode: GatingMode,
+    day: datetime.date,
+    pulsar_ids: Sequence[int],
+    *,
+    tsft_sec: float = 1800.0,
+) -> DayAuditRecord:
+    """Audit one day via internal archive self-consistency (no authoritative manifest entry)."""
+    day_union: set[int] = set()
+    any_file_present = False
+    corrupt_count = 0
+    corrupt_pids: list[int] = []
+    for pid in pulsar_ids:
+        pid_corrupt = False
+        for cat in ("real", "template"):
+            shard = shard_path_for(archive_root, cat, detector, gating_mode, pid, day)
+            if shard.exists():
+                any_file_present = True
+                loaded, status = safe_load_epoch_shard(shard, tsft_sec=tsft_sec)
+                if status == "ok" and loaded:
+                    day_union.update(loaded.keys())
+                elif status == "corrupt":
+                    corrupt_count += 1
+                    pid_corrupt = True
+        if pid_corrupt:
+            corrupt_pids.append(pid)
+
+    if not any_file_present:
+        return DayAuditRecord(
+            detector=detector,
+            gating_mode=gating_mode,
+            date=day,
+            status=DayAuditStatus.UNVERIFIED_EMPTY,
+            upstream_sft_count=0,
+            missing_real_entries=0,
+            missing_template_entries=0,
+            corrupt_shards=0,
+            incomplete_pulsars=(),
+            extra_entries=0,
+            audit_mode=AuditMode.SELF_CONSISTENCY,
+        )
+
+    if not day_union:
+        return DayAuditRecord(
+            detector=detector,
+            gating_mode=gating_mode,
+            date=day,
+            status=DayAuditStatus.CORRUPT,
+            upstream_sft_count=0,
+            missing_real_entries=0,
+            missing_template_entries=0,
+            corrupt_shards=corrupt_count,
+            incomplete_pulsars=tuple(corrupt_pids),
+            extra_entries=0,
+            audit_mode=AuditMode.SELF_CONSISTENCY,
+        )
+
+    return audit_archive_day(
+        archive_root,
+        detector,
+        gating_mode,
+        day,
+        sorted(day_union),
+        pulsar_ids,
+        tsft_sec=tsft_sec,
+        audit_mode=AuditMode.SELF_CONSISTENCY,
+    )
+
+
 def audit_archive_directory(
     archive_root: Path,
     detector: Detector,
@@ -398,102 +469,61 @@ def audit_archive_directory(
     *,
     tsft_sec: float = 1800.0,
     expected_epochs_by_date: Mapping[datetime.date, Sequence[int]] | None = None,
+    require_complete_manifest: bool = False,
 ) -> list[DayAuditRecord]:
     """
     Audit an existing `.npz` archive across `[start_date, end_date]`.
 
-    - When `expected_epochs_by_date` is supplied (`AuditMode.AUTHORITATIVE`), every day is
-      verified against the authoritative upstream epoch manifest (distinguishing confirmed
-      empty days, missing days, missing epochs, unexpected extra epochs, and corrupt shards).
-    - When `expected_epochs_by_date` is `None` (`AuditMode.SELF_CONSISTENCY`), each day with
-      present shards is checked for cross-pulsar and real-vs-template consistency, while days
-      with zero present files are explicitly marked `UNVERIFIED_EMPTY` (cannot distinguish
-      confirmed empty upstream from a completely missing day without an upstream manifest).
+    Authoritative Manifest Contract
+    -------------------------------
+    When `expected_epochs_by_date` is supplied:
+      - A calendar date **present** as a key with an empty sequence (`manifest[day] == []`)
+        is an **explicitly confirmed empty observation day** and is audited in
+        `AuditMode.AUTHORITATIVE` (`DayAuditStatus.EMPTY_UPSTREAM` if no shards exist on disk).
+      - A calendar date **present** as a key with non-empty GPS epochs is verified
+        authoritatively against that exact epoch set (`COMPLETE`, `PARTIAL`, `MISSING`,
+        `CORRUPT`, plus `extra_entries`).
+      - A calendar date **absent** from `expected_epochs_by_date` has **no authoritative
+        coverage**: if `require_complete_manifest=True`, `ValueError` is raised; otherwise
+        that uncovered date falls back to `AuditMode.SELF_CONSISTENCY` (`UNVERIFIED_EMPTY`
+        if zero files exist on disk), never falsely claiming `EMPTY_UPSTREAM`.
+
+    When `expected_epochs_by_date` is `None`, every day is audited in
+    `AuditMode.SELF_CONSISTENCY`.
     """
+    all_days = iter_calendar_dates(start_date, end_date)
+    if expected_epochs_by_date is not None and require_complete_manifest:
+        missing_dates = [d.isoformat() for d in all_days if d not in expected_epochs_by_date]
+        if missing_dates:
+            raise ValueError(
+                "Authoritative epoch manifest is incomplete; absent calendar date(s): "
+                f"{missing_dates}. Include empty lists [] for confirmed zero-SFT days."
+            )
+
     records: list[DayAuditRecord] = []
-    if expected_epochs_by_date is not None:
-        for day in iter_calendar_dates(start_date, end_date):
-            expected = expected_epochs_by_date.get(day, ())
+    for day in all_days:
+        if expected_epochs_by_date is not None and day in expected_epochs_by_date:
             records.append(
                 audit_archive_day(
                     archive_root,
                     detector,
                     gating_mode,
                     day,
-                    expected,
+                    expected_epochs_by_date[day],
                     pulsar_ids,
                     tsft_sec=tsft_sec,
                     audit_mode=AuditMode.AUTHORITATIVE,
                 )
             )
-        return records
-
-    for day in iter_calendar_dates(start_date, end_date):
-        day_union: set[int] = set()
-        any_file_present = False
-        corrupt_count = 0
-        corrupt_pids: list[int] = []
-        for pid in pulsar_ids:
-            pid_corrupt = False
-            for cat in ("real", "template"):
-                shard = shard_path_for(archive_root, cat, detector, gating_mode, pid, day)
-                if shard.exists():
-                    any_file_present = True
-                    loaded, status = safe_load_epoch_shard(shard, tsft_sec=tsft_sec)
-                    if status == "ok" and loaded:
-                        day_union.update(loaded.keys())
-                    elif status == "corrupt":
-                        corrupt_count += 1
-                        pid_corrupt = True
-            if pid_corrupt:
-                corrupt_pids.append(pid)
-
-        if not any_file_present:
-            records.append(
-                DayAuditRecord(
-                    detector=detector,
-                    gating_mode=gating_mode,
-                    date=day,
-                    status=DayAuditStatus.UNVERIFIED_EMPTY,
-                    upstream_sft_count=0,
-                    missing_real_entries=0,
-                    missing_template_entries=0,
-                    corrupt_shards=0,
-                    incomplete_pulsars=(),
-                    extra_entries=0,
-                    audit_mode=AuditMode.SELF_CONSISTENCY,
-                )
-            )
-            continue
-
-        if not day_union:
-            # Files exist on this day but zero valid epochs could be decoded
-            records.append(
-                DayAuditRecord(
-                    detector=detector,
-                    gating_mode=gating_mode,
-                    date=day,
-                    status=DayAuditStatus.CORRUPT,
-                    upstream_sft_count=0,
-                    missing_real_entries=0,
-                    missing_template_entries=0,
-                    corrupt_shards=corrupt_count,
-                    incomplete_pulsars=tuple(corrupt_pids),
-                    extra_entries=0,
-                    audit_mode=AuditMode.SELF_CONSISTENCY,
-                )
-            )
         else:
             records.append(
-                audit_archive_day(
+                _audit_self_consistency_day(
                     archive_root,
                     detector,
                     gating_mode,
                     day,
-                    sorted(day_union),
                     pulsar_ids,
                     tsft_sec=tsft_sec,
-                    audit_mode=AuditMode.SELF_CONSISTENCY,
                 )
             )
     return records
@@ -512,16 +542,20 @@ def _check_template_metadata_compatibility(
     backend_name: str,
     shard_path: Path,
 ) -> None:
-    """Reject silent mixing of templates produced with conflicting parameters or backends."""
+    """Reject silent mixing of templates with conflicting or unknown provenance."""
     if existing_meta is None:
-        return
+        raise ValueError(
+            f"Legacy template shard {shard_path} has unknown provenance (missing __meta__.npy); "
+            f"refusing to mix newly synthesized templates ({backend_name}) with unverified legacy "
+            "entries. Pass overwrite_conflicts=True to regenerate the full shard cleanly."
+        )
     expected_fp = pulsar.parameter_fingerprint()
     conflicts: list[str] = []
-    if existing_meta.get("pulsar_fingerprint") not in (None, expected_fp):
+    if existing_meta.get("pulsar_fingerprint") != expected_fp:
         conflicts.append(
             f"pulsar_fingerprint ({existing_meta.get('pulsar_fingerprint')} != {expected_fp})"
         )
-    if existing_meta.get("backend") not in (None, backend_name):
+    if existing_meta.get("backend") != backend_name:
         conflicts.append(f"backend ({existing_meta.get('backend')} != {backend_name})")
     if existing_meta.get("tsft_sec") not in (None, float(tsft_sec), int(tsft_sec)):
         conflicts.append(f"tsft_sec ({existing_meta.get('tsft_sec')} != {tsft_sec})")
@@ -553,6 +587,12 @@ def backfill_day_templates(
     Idempotently top up missing real & template SFT entries for a single day using
     atomic shard writes, verifying provenance and frequency-grid compatibility before
     reusing existing template entries.
+
+    Legacy template shards lacking `__meta__.npy` (or missing `backend` /
+    `pulsar_fingerprint` fields) are left untouched when all requested epochs are already
+    present, but refuse partial backfill unless `overwrite_conflicts=True` (in which case
+    the full template shard is regenerated so shard-level provenance metadata is truthful
+    for every contained epoch).
     """
     added_entries = 0
     backend_name = _backend_identifier(backend)
@@ -573,25 +613,34 @@ def backfill_day_templates(
             t_existing = None
             t_meta = None
 
-        if t_st == "ok" and t_meta is not None:
-            try:
-                _check_template_metadata_compatibility(
-                    t_meta,
-                    pulsar=pulsar,
-                    detector=detector,
-                    tsft_sec=tsft_sec,
-                    backend_name=backend_name,
-                    shard_path=t_file,
-                )
-            except ValueError:
-                if not overwrite_conflicts:
-                    raise
-                logger.warning(
-                    "Regenerating conflicting template shard %s (overwrite_conflicts=True).",
-                    t_file,
-                )
-                t_existing = None
-                t_meta = None
+        if t_st == "ok" and t_existing:
+            needs_template_write = any(
+                (gps not in t_existing)
+                or (not np.array_equal(t_existing[gps].bin_indices, real_slice.bin_indices))
+                for gps, real_slice in day_real_input.items()
+            )
+            # Check metadata compatibility whenever metadata exists OR partial backfill would
+            # write shard-level provenance onto an unverified legacy shard.
+            if t_meta is not None or needs_template_write:
+                try:
+                    _check_template_metadata_compatibility(
+                        t_meta,
+                        pulsar=pulsar,
+                        detector=detector,
+                        tsft_sec=tsft_sec,
+                        backend_name=backend_name,
+                        shard_path=t_file,
+                    )
+                except ValueError:
+                    if not overwrite_conflicts:
+                        raise
+                    logger.warning(
+                        "Regenerating template shard %s with verified provenance "
+                        "(overwrite_conflicts=True).",
+                        t_file,
+                    )
+                    t_existing = None
+                    t_meta = None
 
         r_dict = dict(r_existing or {})
         t_dict = dict(t_existing or {})

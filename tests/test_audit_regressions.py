@@ -198,8 +198,8 @@ class TestMathematicalAndNumericalHardening:
             best, sig_best = _cumulative_ivw(vals, sigs)
             assert np.all(np.isfinite(best))
             assert np.all(np.isfinite(sig_best))
-            assert best[-1] == pytest.approx(exp_last, rel=1e-12)
-            assert sig_best[-1] == pytest.approx(exp_sig_last, rel=1e-12)
+            assert best[-1] == pytest.approx(exp_last, rel=1e-12, abs=0.0)
+            assert sig_best[-1] == pytest.approx(exp_sig_last, rel=1e-12, abs=0.0)
 
     def test_single_grid_integrity_rejects_malformed_mutually_aligned_slices(self) -> None:
         engine = TemplatedMatchedFilter(SFTConfig())
@@ -528,6 +528,120 @@ class TestArchiveSegmentsConfigCLIAndPlotting:
             )
             assert rec_extra.extra_entries > 0
 
+    def test_authoritative_manifest_distinguishes_absent_dates_from_confirmed_empty_days(
+        self,
+    ) -> None:
+        """
+        Verify the authoritative manifest contract:
+          - Date present with [] -> AuditMode.AUTHORITATIVE, DayAuditStatus.EMPTY_UPSTREAM
+          - Date absent from manifest -> AuditMode.SELF_CONSISTENCY, DayAuditStatus.UNVERIFIED_EMPTY
+          - require_complete_manifest=True -> raises ValueError naming absent date(s)
+        """
+        d1 = datetime.date(2024, 6, 15)  # explicitly confirmed empty in manifest
+        d2 = datetime.date(2024, 6, 16)  # absent from manifest (uncovered)
+        manifest: dict[datetime.date, list[int]] = {d1: []}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            recs = audit_archive_directory(
+                root,
+                Detector.H1,
+                GatingMode.UNGATED,
+                d1,
+                d2,
+                [4],
+                expected_epochs_by_date=manifest,
+            )
+            assert len(recs) == 2
+            assert recs[0].date == d1
+            assert recs[0].audit_mode is AuditMode.AUTHORITATIVE
+            assert recs[0].status is DayAuditStatus.EMPTY_UPSTREAM
+
+            assert recs[1].date == d2
+            assert recs[1].audit_mode is AuditMode.SELF_CONSISTENCY
+            assert recs[1].status is DayAuditStatus.UNVERIFIED_EMPTY
+
+            with pytest.raises(ValueError, match="2024-06-16"):
+                audit_archive_directory(
+                    root,
+                    Detector.H1,
+                    GatingMode.UNGATED,
+                    d1,
+                    d2,
+                    [4],
+                    expected_epochs_by_date=manifest,
+                    require_complete_manifest=True,
+                )
+
+    def test_legacy_template_shard_partial_backfill_does_not_falsely_attribute_provenance(
+        self,
+    ) -> None:
+        """
+        Verify partial backfill of a legacy template shard (without __meta__.npy) cannot
+        silently stamp the newly chosen backend/fingerprint onto untouched legacy entries.
+        """
+        sim = AnalyticCWSimulatorBackend(oversample_factor=2)
+        p = _sample_pulsar(pid=4)
+        date = datetime.date(2024, 6, 15)
+        g1, g2 = 1_402_444_800, 1_402_446_600
+        s1 = sim.synthesize_sft(p, Detector.H1, g1)
+        s2 = sim.synthesize_sft(p, Detector.H1, g2)
+        # Distinct legacy spectral payload at g1 to verify whether g1 was preserved or regenerated
+        legacy_s1 = SFTBandSlice(
+            gps_epoch=g1,
+            tsft_sec=s1.tsft_sec,
+            bin_indices=s1.bin_indices,
+            frequencies_hz=s1.frequencies_hz,
+            fourier_data=(2.5 * s1.fourier_data).astype(np.complex128),
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            r_path = shard_path_for(root, "real", Detector.H1, GatingMode.UNGATED, 4, date)
+            t_path = shard_path_for(root, "template", Detector.H1, GatingMode.UNGATED, 4, date)
+            atomic_save_epoch_shard(r_path, {g1: s1, g2: s2})
+            # Save legacy template shard WITHOUT metadata (simulating pre-v1.1 archive)
+            atomic_save_epoch_shard(t_path, {g1: legacy_s1}, metadata=None)
+
+            # 1. Full-coverage no-op on {g1} leaves legacy shard untouched (no fabricated metadata)
+            added_noop = backfill_day_templates(
+                root, Detector.H1, GatingMode.UNGATED, date, {4: {g1: s1}}, [p], sim
+            )
+            assert added_noop == 0
+            _, meta_after_noop, st_noop = safe_load_epoch_shard_with_metadata(t_path)
+            assert st_noop == "ok" and meta_after_noop is None
+
+            # 2. Partial backfill needing g2 refuses by default (protects unknown provenance)
+            with pytest.raises(ValueError, match="unknown provenance"):
+                backfill_day_templates(
+                    root, Detector.H1, GatingMode.UNGATED, date, {4: {g1: s1, g2: s2}}, [p], sim
+                )
+            loaded_still, meta_still, st_still = safe_load_epoch_shard_with_metadata(t_path)
+            assert st_still == "ok" and meta_still is None
+            assert loaded_still is not None and set(loaded_still.keys()) == {g1}
+
+            # 3. With overwrite_conflicts=True, full shard is regenerated with truthful provenance
+            added_regen = backfill_day_templates(
+                root,
+                Detector.H1,
+                GatingMode.UNGATED,
+                date,
+                {4: {g1: s1, g2: s2}},
+                [p],
+                sim,
+                overwrite_conflicts=True,
+            )
+            assert added_regen == 2
+            loaded_new, meta_new, st_new = safe_load_epoch_shard_with_metadata(t_path)
+            assert st_new == "ok" and loaded_new is not None and meta_new is not None
+            assert set(loaded_new.keys()) == {g1, g2}
+            assert meta_new["backend"] == "AnalyticCWSimulatorBackend"
+            assert meta_new["pulsar_fingerprint"] == p.parameter_fingerprint()
+            # Confirm g1 was genuinely regenerated (no longer 2.5x legacy payload)
+            np.testing.assert_allclose(
+                loaded_new[g1].fourier_data, s1.fourier_data, rtol=1e-12, atol=0.0
+            )
+
     def test_segment_index_direct_construction_malformed_files_and_random_property(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
@@ -720,7 +834,7 @@ class TestArchiveSegmentsConfigCLIAndPlotting:
         sig_huge = np.array([1e-80, 1e-40, 5e-24], dtype=np.float64)
         yerr = logsafe_asymmetric_yerr(y_tiny, sig_huge, max_lower_fraction=0.88)
         assert np.all(y_tiny - yerr[0] > 0.0)
-        assert np.allclose(yerr[1], sig_huge)
+        assert np.allclose(yerr[1], sig_huge, rtol=1e-12, atol=0.0)
 
         # Invalid y <= 0 or NaN produce NaN error bars instead of fabricated numbers
         y_bad = np.array([0.0, -1e-24, math.nan], dtype=np.float64)
@@ -862,7 +976,7 @@ class TestLiveLALSuiteAndNotebookExecution:
                 ).astype(np.complex128),
             )
             res = engine.analyze({gps: real_sft}, {gps: tmpl}, pulsar)
-            assert res.final_h0 == pytest.approx(scale * pulsar.h0, rel=1e-3)
+            assert res.final_h0 == pytest.approx(scale * pulsar.h0, rel=1e-3, abs=0.0)
             assert res.final_phase_rad == pytest.approx(phase_shift, abs=1e-3)
 
     def test_synthetic_tutorial_notebook_executes_cleanly(self) -> None:

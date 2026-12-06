@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cw-templated-pipeline"
-version = "1.1.1"
+version = "1.1.2"
 description = "A reproducible scientific computing framework for coherent frequency-domain matched filtering and LIGO O4 continuous-wave hardware-injection verification."
 readme = "README.md"
 license = "MIT"

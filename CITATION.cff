@@ -2,7 +2,7 @@ cff-version: 1.2.0
 title: "cw-templated-pipeline: Coherent Frequency-Domain Templated Matched-Filter Pipeline for LIGO O4 Continuous-Wave Verification"
 message: "If you use this software in your research, please cite both the software release and the associated Classical and Quantum Gravity publication."
 type: software
-version: "1.1.1"
+version: "1.1.2"
 date-released: "2026-12-06"
 license: MIT
 repository-code: "https://github.com/preetb1199/cw-templated-pipeline"
