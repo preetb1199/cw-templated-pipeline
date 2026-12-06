@@ -105,7 +105,10 @@ def run_benchmark_suite(
     raw_ends = raw_starts + rng.uniform(2400.0, 10800.0, size=n_intervals)
     intervals = np.column_stack((raw_starts, raw_ends))
     seg_idx = SegmentIndex.from_intervals(intervals, strict_bounds=True)
-    coalesced_pairs = list(zip(seg_idx.starts.tolist(), seg_idx.ends.tolist(), strict=True))
+    coalesced_pairs = [
+        (float(seg_idx.starts[i]), float(seg_idx.ends[i]))
+        for i in range(seg_idx.n_segments)
+    ]
 
     query_sizes = [200, 1000, 3000] if quick else [200, 1000, 5000, 15000]
     seg_rows: list[dict[str, float | int]] = []

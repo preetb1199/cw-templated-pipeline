@@ -56,6 +56,6 @@ flowchart LR
 
 ## Persistence, Atomic Replacement, and Concurrency Model
 
-- **Pickle-Free Serialization:** Shards are written via `zipfile.ZipFile` + `numpy.lib.format.write_array(..., allow_pickle=False)` and loaded via `np.load(..., allow_pickle=False)`, eliminating arbitrary code execution risks associated with pickled `.npy` object dictionaries.
+- **Pickle-Free Serialization:** Shards are written via `zipfile.ZipFile` + `numpy.save(..., allow_pickle=False)` and loaded via `np.load(..., allow_pickle=False)`, eliminating arbitrary code execution risks associated with pickled `.npy` object dictionaries.
 - **Atomic Replacement vs. Crash Durability:** Each shard is written into a unique temporary file in the target directory (`tempfile.mkstemp`) and promoted via POSIX `os.replace`, guaranteeing that readers never observe a partially written file. Passing `fsync=True` additionally flushes OS page caches to disk prior to rename for stronger power-loss durability.
 - **Parallel Partitioning:** `run_ensemble_analysis` parallelizes cleanly across disjoint `pulsar_id` workloads via `ProcessPoolExecutor`. Concurrent writers should never target the same `(detector, gating_mode, pulsar_id, date)` shard simultaneously without external locking.

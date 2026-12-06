@@ -779,21 +779,20 @@ class LALPulsarTemplateBackend:
 
         full_freq = int(f_hi + 1)
         df = 1.0 / float(tsft_sec)
-        freq_grid = np.arange(0.0, float(full_freq), df, dtype=np.float64)
+        freq_grid: NDArray[np.float64] = np.arange(0.0, float(full_freq), df, dtype=np.float64)
 
         for sft_obj, _, _ in sim.get_sfts(full_freq, tsft_sec, noise_sqrt_Sh=0.0):
             sft_len = len(sft_obj.data.data)
-            if freq_grid.size > sft_len:
-                freq_grid = freq_grid[:sft_len]
-            min_idx = find_closest_bin_index(freq_grid, f_lo)
-            max_idx = find_closest_bin_index(freq_grid, f_hi)
+            grid = freq_grid[:sft_len] if freq_grid.size > sft_len else freq_grid
+            min_idx = find_closest_bin_index(grid, f_lo)
+            max_idx = find_closest_bin_index(grid, f_hi)
             raw = np.asarray(sft_obj.data.data[min_idx : max_idx + 1], dtype=np.complex128)
             bins = np.arange(min_idx, max_idx + 1, dtype=np.int64)
             return SFTBandSlice(
                 gps_epoch=int(gps_epoch),
                 tsft_sec=float(tsft_sec),
                 bin_indices=bins,
-                frequencies_hz=freq_grid[min_idx : max_idx + 1].copy(),
+                frequencies_hz=grid[min_idx : max_idx + 1].copy(),
                 fourier_data=raw,
             )
         raise RuntimeError(f"CWSimulator yielded no SFTs at GPS epoch {gps_epoch}")

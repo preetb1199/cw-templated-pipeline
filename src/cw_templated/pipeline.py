@@ -22,7 +22,6 @@ from enum import Enum
 from pathlib import Path
 
 import numpy as np
-from numpy.lib import format as np_format
 from numpy.typing import NDArray
 
 from cw_templated.config import PipelineConfig, SFTConfig
@@ -122,7 +121,7 @@ def atomic_save_epoch_shard(
                             f"Epoch {gps}: expected (N, 4) float64 array, got shape {arr.shape}"
                         )
                     buf = io.BytesIO()
-                    np_format.write_array(buf, arr, allow_pickle=False)
+                    np.save(buf, arr, allow_pickle=False)
                     zf.writestr(f"gps_{int(gps)}.npy", buf.getvalue())
             raw_fh.flush()
             if fsync:
