@@ -1,0 +1,33 @@
+# Scope, Assumptions & Limitations
+
+Scientific software must clearly state what it models, what it approximates, and where its operational boundaries lie.
+
+## 1. Synthetic Simulator vs. LALSuite (`AnalyticCWSimulatorBackend` vs. `LALPulsarTemplateBackend`)
+
+`AnalyticCWSimulatorBackend` is **not** an exact drop-in replacement for LALSuite (`lalpulsar`) or the operational LIGO O4 cluster pipeline:
+
+| Aspect | `AnalyticCWSimulatorBackend` (Standalone) | `LALPulsarTemplateBackend` (IGWN Production) |
+| :--- | :--- | :--- |
+| **Solar-system ephemeris** | Circular heliocentric Earth orbit ($v_\oplus/c = 9.936 \times 10^{-5}$, J2000 obliquity) | Full JPL DE405 Earth/Sun ephemerides (`earth00-40-DE405.dat.gz`, `sun00-40-DE405.dat.gz`) |
+| **Relativistic timing** | Geometric solar + exact numerical Keplerian binary Rømer delay | Full barycentric Rømer, Einstein, and Shapiro delays |
+| **Detector noise** | Analytic smooth O4-scale colored Gaussian ASD | Real non-stationary interferometer strain with spectral lines, violin modes, and environmental artifacts |
+| **Transient glitches & gating** | Localized baseband Gaussian bursts excised by smooth time-domain inverse-Tukey windows | Real interferometer instrumental glitches excised by full-band O4 self-gating pipelines |
+| **Bandwidth synthesis** | Complex heterodyned baseband FFT over narrowband slice | Full-band `CWSimulator` / `lalpulsar_Makefakedata_v5` SFT generation |
+
+Accordingly, `AnalyticCWSimulatorBackend` should be used for algorithmic verification, Monte Carlo testing, benchmarking, and demonstration—**not** for analyzing real LIGO strain SFTs (which require `LALPulsarTemplateBackend` with matching JPL ephemerides).
+
+## 2. Statistical Estimator Assumptions & Regimes
+
+1. **Finite-Sideband IVW Dispersion:** With the O4 default $K = 5$ ($M = 10$ off-source sidebands, $\nu = 9$ degrees of freedom for `ddof = 1`), random per-epoch sample variances in $w_n = 1/s_n^2$ analytically produce a standardized pull dispersion of $\sqrt{\nu/(\nu - 4)} = \sqrt{9/5} \approx 1.342$ (nominal $2\sigma$ coverage $\approx 86.4\%$). Increasing `off_source_sidebands` (e.g., $K = 25 \implies \operatorname{std}(z) \approx 1.043$) reduces this finite-DOF inflation when the local noise PSD is smooth across a wider band.
+2. **Low-SNR Ricean Bias:** Because $\hat{h}_0 = \sqrt{\hat{h}_{0,\cos}^2 + \hat{h}_{0,\sin}^2} \ge 0$, amplitude estimates become positively biased and linearized phase uncertainties lose validity below $\mathrm{SNR} \lesssim 3$ (flagged by `low_snr_regime = True`).
+3. **Locally Flat Off-Source Background:** Off-source sideband noise estimation assumes adjacent shifted bands share the same local PSD as the signal support and are free of narrow spectral lines (e.g., power-mains harmonics or calibration lines).
+4. **Quadrature Independence:** Uncertainty propagation assumes uncorrelated real and imaginary noise projections ($\operatorname{Cov}(\hat{h}_{0,\cos}, \hat{h}_{0,\sin}) = 0$), which holds for circularly symmetric stationary noise.
+
+## 3. External Comparison Methods Not Included
+
+In Baxi et al. (*Class. Quantum Grav.* **43**, 135019, 2026), the Templated Matched-Filter Method is compared against two independent methods: a frequentist $\mathcal{F}$-statistic pipeline and a Bayesian parameter-estimation pipeline. Those comparison implementations belong to their respective external frameworks and authors and are **not** bundled in this repository.
+
+## 4. Operational & Storage Boundaries
+
+- **Concurrency:** `atomic_save_epoch_shard` provides atomic directory-entry replacement (`os.replace`) and optional `fsync=True` durability, but does not implement inter-process file locking; parallel archive builders must partition writes across disjoint `(detector, gating_mode, pulsar_id, date)` shards.
+- **LALSuite Verification:** Optional LALSuite integration tests (`pytest -m igwn`) are skipped automatically in environments where `lalpulsar` is not installed; live cluster SFT ingestion cannot be verified outside an authorized IGWN environment.

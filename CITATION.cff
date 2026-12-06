@@ -1,0 +1,60 @@
+cff-version: 1.2.0
+title: "cw-templated-pipeline: Coherent Frequency-Domain Templated Matched-Filter Pipeline for LIGO O4 Continuous-Wave Verification"
+message: "If you use this software in your research, please cite both the software release and the associated Classical and Quantum Gravity publication."
+type: software
+version: "1.1.0"
+date-released: "2026-12-05"
+license: MIT
+repository-code: "https://github.com/preetb1199/cw-templated-pipeline"
+url: "https://github.com/preetb1199/cw-templated-pipeline"
+keywords:
+  - gravitational-waves
+  - ligo
+  - continuous-waves
+  - matched-filtering
+  - signal-processing
+  - scientific-computing
+  - reproducible-research
+authors:
+  - family-names: Baxi
+    given-names: Preet
+    affiliation: "University of Michigan"
+    orcid: "https://orcid.org/0009-0007-3653-9808"
+preferred-citation:
+  type: article
+  title: "Monitoring of continuous-wave hardware injections in LIGO interferometers during the O4 observing run"
+  authors:
+    - family-names: Baxi
+      given-names: Preet
+      affiliation: "University of Michigan"
+      orcid: "https://orcid.org/0009-0007-3653-9808"
+    - family-names: Leviton
+      given-names: Jessica
+      affiliation: "University of Michigan"
+    - family-names: Morag
+      given-names: Eilam
+      affiliation: "University of Michigan"
+    - family-names: Pitkin
+      given-names: Matthew
+      affiliation: "CEDAR Audio Ltd; University of Glasgow"
+      orcid: "https://orcid.org/0000-0003-4548-526X"
+    - family-names: Riles
+      given-names: Keith
+      affiliation: "University of Michigan"
+      orcid: "https://orcid.org/0000-0002-6418-5812"
+  journal: "Classical and Quantum Gravity"
+  volume: 43
+  issue: 13
+  start: 135019
+  year: 2026
+  month: 7
+  publisher:
+    name: "IOP Publishing"
+  doi: "10.1088/1361-6382/ae7adb"
+  url: "https://doi.org/10.1088/1361-6382/ae7adb"
+  identifiers:
+    - type: doi
+      value: "10.1088/1361-6382/ae7adb"
+    - type: other
+      value: "arXiv:2601.09918"
+      description: "arXiv preprint (astro-ph.IM, gr-qc)"

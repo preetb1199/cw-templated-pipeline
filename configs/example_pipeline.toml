@@ -14,9 +14,13 @@ tsft_seconds = 1800
 narrowband_hz = 2.0
 power_capture_threshold = 0.99
 off_source_sidebands = 5
+# 1 = unbiased sample standard deviation (default); 0 = legacy population std parity
+sideband_ddof = 1
+# Maximum tolerated frequency-grid mismatch between real and template SFTs [fraction of df]
+freq_alignment_tol_bins = 1e-4
 
 [paths]
-# Replace with local directory paths when running against SFT archives
+# Replace with local directory paths when running against authorized SFT archives
 upstream_sft_root = "./workspace/upstream_sfts"
 segments_root = "./workspace/segments"
 archive_root = "./workspace/prepared_archive"
