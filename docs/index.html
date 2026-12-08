@@ -3,23 +3,36 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>cw-templated-pipeline — LIGO O4 Continuous-Wave Hardware-Injection Monitoring (CQG 2026)</title>
+  <title>cw-templated-pipeline v1.1.1 — LIGO O4 Continuous-Wave Hardware-Injection Monitoring (CQG 2026)</title>
   <meta name="description" content="Coherent frequency-domain templated matched-filter pipeline for LIGO O4 continuous-wave hardware-injection monitoring. Peer-reviewed in Classical and Quantum Gravity 43(13), 135019 (2026).">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
+  <header class="site-global-nav" aria-label="Site navigation">
+    <div class="site-global-inner">
+      <a class="site-global-brand" href="https://www.preet-baxi.com/">Preet Baxi</a>
+      <nav class="site-global-links">
+        <a href="https://www.preet-baxi.com/">Home</a>
+        <a href="https://www.preet-baxi.com/research/" aria-current="page">Research</a>
+        <a href="https://www.preet-baxi.com/publications.html">Publications</a>
+        <a href="https://www.preet-baxi.com/#about">About</a>
+        <a href="https://www.preet-baxi.com/#contact">Contact</a>
+      </nav>
+      <a class="site-global-cv" href="https://www.preet-baxi.com/assets/Preet_Baxi_CV.pdf" target="_blank" rel="noopener noreferrer">CV &#8599;</a>
+    </div>
+  </header>
   <nav class="top-nav">
     <div class="nav-inner">
-      <a class="brand" href="#">LIGO CW Monitoring <span>CQG 2026 &middot; v1.1.1</span></a>
+      <a class="brand" href="#">LIGO O4 CW Monitoring <span>CQG 2026 &middot; v1.1.1</span></a>
       <div class="nav-links">
         <a href="#overview">Overview</a>
         <a href="#architecture">Architecture</a>
-        <a href="#findings">O4a Results</a>
+        <a href="#findings">Key Findings</a>
         <a href="#figures">Figures</a>
-        <a href="#methodology">Physics &amp; Calculator</a>
-        <a href="#reproduce">Quickstart</a>
-        <a href="#citation">Citation</a>
-        <a href="https://www.preet-baxi.com/research/">All Research &rarr;</a>
+        <a href="#methodology">Methodology</a>
+        <a href="#limitations">Limitations</a>
+        <a href="#reproduce">Reproduce</a>
+        <a href="#author">Author</a>
       </div>
     </div>
   </nav>
@@ -37,14 +50,14 @@
         timing coherence across 18 simulated isolated and binary neutron-star signals over up to 10<sup>11</sup> cycles.
       </p>
       <p class="author-line">
-        <a href="https://www.preet-baxi.com/">Preet Baxi</a>, Jessica Leviton, Eilam Morag, Matthew Pitkin, Keith Riles &middot;
-        University of Michigan &amp; LIGO Scientific Collaboration &middot; July 2026
+        <a href="https://www.preet-baxi.com/">Preet Baxi</a> (First Author), Jessica Leviton, Eilam Morag, Matthew Pitkin,
+        Keith Riles &middot; University of Michigan &amp; LIGO Scientific Collaboration &middot; July 2026
       </p>
       <div class="cta-row">
-        <a class="btn btn-primary" href="https://doi.org/10.1088/1361-6382/ae7adb" target="_blank" rel="noopener noreferrer">CQG Paper (DOI)</a>
-        <a class="btn btn-secondary" href="https://arxiv.org/abs/2601.09918" target="_blank" rel="noopener noreferrer">arXiv:2601.09918</a>
-        <a class="btn btn-secondary" href="https://github.com/preetb1199/cw-templated-pipeline" target="_blank" rel="noopener noreferrer">GitHub Repository</a>
-        <a class="btn btn-secondary" href="https://github.com/preetb1199/CalculateSNRg_Python" target="_blank" rel="noopener noreferrer">Companion: CalculateSNRg</a>
+        <a class="btn btn-primary" href="https://github.com/preetb1199/cw-templated-pipeline">GitHub Repository</a>
+        <a class="btn btn-secondary" href="LIGO_CW_RESEARCH_OVERVIEW.pdf">1-Page Overview (PDF)</a>
+        <a class="btn btn-secondary" href="https://doi.org/10.1088/1361-6382/ae7adb" target="_blank" rel="noopener noreferrer">CQG Paper (DOI)</a>
+        <a class="btn btn-secondary" href="https://github.com/preetb1199/cw-templated-pipeline/blob/main/docs/mathematical_formulation.md">Mathematical Foundations</a>
       </div>
     </div>
   </header>
@@ -67,50 +80,49 @@
       <div class="stat-label">Amplitude Precision Gain<br>vs. 4-Parameter Benchmarks</div>
     </div>
     <div class="stat-card">
-      <div class="stat-value">18 Injections</div>
-      <div class="stat-label">16 Isolated + 2 Binary Sources<br>(12.43&ndash;2991.09 Hz in O4a)</div>
+      <div class="stat-value">837&times;&ndash;1,504&times;</div>
+      <div class="stat-label">Vectorized IVW &amp; Segment<br>Speedup (mypy --strict CI)</div>
     </div>
   </div>
 
   <main>
     <section id="overview">
-      <h2>Scientific Motivation &amp; Attribution</h2>
+      <h2>Research Overview &amp; Scientific Motivation</h2>
       <p>
-        Continuous gravitational-wave (CW) searches integrate faint, quasi-monochromatic signals from spinning
-        neutron stars over months of interferometer data. To validate end-to-end detector calibration, absolute
-        phase fidelity, and self-gating integrity during Observing Run 4 (O4a: May 24, 2023 &ndash; January 16, 2024),
-        Advanced LIGO continuously actuated <strong>18 simulated CW hardware injections</strong> (16 isolated +
-        2 Scorpius X-1-like circular binaries) onto the H1 and L1 test masses via photon calibrators.
+        Continuous gravitational-wave (CW) searches coherently integrate faint, quasi-monochromatic signals from
+        spinning neutron stars over months of interferometer data. To validate end-to-end detector strain calibration,
+        phase coherence over up to 10<sup>11</sup> signal cycles, and self-gating integrity during Observing Run 4
+        (O4a: May 24, 2023 &ndash; January 16, 2024), Advanced LIGO continuously actuated <strong>18 simulated CW
+        hardware injections</strong> (16 isolated + 2 Scorpius X-1-like circular binaries spanning 12.43&ndash;2,991.09 Hz)
+        onto the H1 and L1 test masses via photon calibrators.
       </p>
       <p>
         <strong><code>cw-templated-pipeline</code></strong> implements the <strong>Coherent Frequency-Domain Templated
         Matched-Filter Method</strong>: coherently projecting narrowband 1,800 s Short Fourier Transforms (SFTs) onto
-        phase- and amplitude-modulated isolated and binary templates with known injection polarizations
-        (&cos;&iota;, &psi;), eliminating the 4-parameter (h<sub>0</sub>, |&cos;&iota;|) anti-correlation and
-        (&phi;<sub>0</sub>, &psi;) near-degeneracy.
+        phase- and amplitude-modulated isolated and binary templates with known injection polarizations (&cos;&iota;, &psi;),
+        eliminating the 4-parameter (h<sub>0</sub>, |&cos;&iota;|) anti-correlation and (&phi;<sub>0</sub>, &psi;) near-degeneracy.
       </p>
       <div class="callout">
-        <strong>Operational Pipeline vs. Standalone Public Package:</strong> Published O4a results and Figures 6, 8,
-        and 17 below were produced by the original operational LIGO O4 cluster pipeline on authorized H1/L1 SFT
-        archives (Baxi et al., <em>Class. Quantum Grav.</em> 43, 135019, 2026; CC BY 4.0). The public MIT-licensed
-        <code>cw_templated</code> v1.1.1 package is a clean, strictly typed Python re-implementation verified in CI
-        on 100% synthetic workloads, 200-trial Monte Carlo calibration suites, and live <code>lalsuite</code> checks,
-        with zero proprietary LIGO strain data bundled.
+        <strong>Operational Pipeline vs. Standalone Public Package:</strong> Published LIGO O4a figures below were
+        produced by the original operational LIGO O4 cluster pipeline on authorized H1/L1 SFT archives (Baxi et al.,
+        <em>Class. Quantum Grav.</em> 43, 135019, 2026; CC BY 4.0). This public MIT-licensed <code>cw_templated</code>
+        v1.1.1 package is a strictly typed standalone Python re-implementation verified in CI on 100% synthetic
+        workloads, 200-trial Monte Carlo suites, and live <code>lalsuite</code> parity tests&mdash;with zero proprietary
+        LIGO strain data bundled.
       </div>
     </section>
 
     <section id="architecture">
-      <h2>Software &amp; Signal-Processing Architecture</h2>
+      <h2>Architecture &amp; Signal-Processing Pipeline</h2>
       <div class="figure-card">
         <img src="assets/architecture/pipeline_architecture.png" alt="cw-templated-pipeline end-to-end architecture">
         <div class="figure-caption">
-          <strong>Pipeline Architecture.</strong> End-to-end architecture of <code>cw_templated</code> featuring
-          coalesced O(N log M) segment indexing, 99%-power spectral support selection, 10-sideband empirical noise
-          estimation, median-scaled O(N) vectorized inverse-variance accumulation, pickle-free atomic <code>.npz</code>
-          archives, and deterministic synthetic validation.
+          <strong>Figure 1 &mdash; <code>cw_templated</code> v1.1.1 Architecture.</strong> Coalesced O(N log M) segment
+          indexing, 99%-power spectral support selection, 10-sideband empirical noise variance, median-scaled O(N)
+          vectorized inverse-variance weighting, pickle-free atomic <code>.npz</code> archives, and HTML5/JSON reporting.
         </div>
         <div class="figure-links">
-          <a href="assets/architecture/pipeline_architecture.png">PNG</a>
+          <a href="assets/architecture/pipeline_architecture.png">PNG (300 DPI)</a>
           <a href="assets/architecture/pipeline_architecture.svg">SVG</a>
           <a href="https://github.com/preetb1199/cw-templated-pipeline/blob/main/docs/architecture.md">Architecture Docs &rarr;</a>
         </div>
@@ -118,7 +130,62 @@
     </section>
 
     <section id="findings">
-      <h2>Verified O4a Three-Method Comparison (Published Table 3)</h2>
+      <h2>Strongest Published O4a &amp; Engineering Findings</h2>
+      <div class="grid-3">
+        <div class="card">
+          <div class="card-tag">Ensemble Amplitude (Table 3)</div>
+          <h3>Within &lt; 5% PCal Budget</h3>
+          <p>
+            Weighted fractional residuals across all 18 O4a injections measure <strong>&minus;0.017 &plusmn; 0.005</strong>
+            in Hanford (H1) and <strong>&minus;0.023 &plusmn; 0.005</strong> in Livingston (L1), cleanly inside pre-run
+            photon-calibrator actuation bounds.
+          </p>
+        </div>
+        <div class="card">
+          <div class="card-tag">Timing Coherence</div>
+          <h3>Sub-10 &mu;s Timing Verification</h3>
+          <p>
+            Equivalent timing offsets &Delta;t = &Delta;&phi;/(2&pi;f) measure <strong>&minus;3.1 &plusmn; 0.8 &mu;s</strong>
+            (H1) and <strong>&minus;5.8 &plusmn; 0.7 &mu;s</strong> (L1)&mdash;well inside the &lt; 15 &mu;s budget and
+            far below one ~61 &mu;s DAQ clock cycle.
+          </p>
+        </div>
+        <div class="card">
+          <div class="card-tag">Three-Method Benchmark</div>
+          <h3>~1.8&times; Tighter h<sub>0</sub> Precision</h3>
+          <p>
+            Incorporating known polarization (&cos;&iota;, &psi;) yields <strong>~1.8&times;</strong> tighter amplitude
+            uncertainty and <strong>~1.5&times;&ndash;2.3&times;</strong> tighter timing constraints vs. &Fscr;-statistic
+            and Bayesian <code>CWInPy</code>.
+          </p>
+        </div>
+        <div class="card">
+          <div class="card-tag">Glitch &amp; Self-Gating</div>
+          <h3>Gated vs. Ungated Parity</h3>
+          <p>
+            Paired gated-vs-ungated O4a recovery verifies that transient-glitch self-gating suppresses loud non-Gaussian
+            noise artifacts without biasing injected CW amplitude or phase.
+          </p>
+        </div>
+        <div class="card">
+          <div class="card-tag">Statistical Calibration</div>
+          <h3>200-Trial Monte Carlo Validated</h3>
+          <p>
+            Independent Gaussian Monte Carlo verifies unbiased pulls (mean z &isin; [&minus;0.05, +0.02], 1&sigma;
+            coverage <strong>68.0%&ndash;69.5%</strong>) and exact coherent SNR &prop; &radic;N<sub>SFT</sub> scaling.
+          </p>
+        </div>
+        <div class="card">
+          <div class="card-tag">High-Performance Python</div>
+          <h3>837&times; IVW &middot; 1,504&times; Lookup</h3>
+          <p>
+            Vectorized O(N) cumsum IVW delivers <strong>837&times;</strong> speedup at N = 10k SFTs, and coalesced
+            <code>SegmentIndex</code> delivers <strong>1,504&times;</strong> speedup (~2,675 SFTs/s, 0.26 MB traced RAM).
+          </p>
+        </div>
+      </div>
+
+      <h3>Head-to-Head O4a Comparison Across All Three LIGO Monitoring Pipelines (Published Table 3)</h3>
       <div class="table-wrap">
         <table>
           <thead>
@@ -159,44 +226,15 @@
           </tbody>
         </table>
       </div>
-      <div class="grid-3">
-        <div class="card">
-          <div class="card-tag">Calibration Accuracy</div>
-          <h3>Within &lt; 5% PCal Budget</h3>
-          <p>
-            Weighted fractional amplitude residuals across all 18 O4a injections sit cleanly at
-            <strong>&minus;1.7% &plusmn; 0.5%</strong> (H1) and <strong>&minus;2.3% &plusmn; 0.5%</strong> (L1),
-            consistent with pre-run photon-calibrator actuation uncertainty.
-          </p>
-        </div>
-        <div class="card">
-          <div class="card-tag">Timing Coherence</div>
-          <h3>Sub-10 &mu;s Timing Verification</h3>
-          <p>
-            Equivalent timing offsets &Delta;t = &Delta;&phi;/(2&pi;f) measure <strong>&minus;3.1 &plusmn; 0.8 &mu;s</strong> (H1)
-            and <strong>&minus;5.8 &plusmn; 0.7 &mu;s</strong> (L1)&mdash;well inside the 15 &mu;s budget and far below
-            one ~61 &mu;s LIGO DAQ clock cycle.
-          </p>
-        </div>
-        <div class="card">
-          <div class="card-tag">Software Speedup</div>
-          <h3>837&times;&ndash;1,504&times; Algorithmic Gains</h3>
-          <p>
-            Vectorized O(N) <code>cumsum</code> IVW achieves <strong>837&times;</strong> speedup at N = 10,000 SFTs,
-            and coalesced O(N log M) <code>SegmentIndex</code> achieves <strong>1,504&times;</strong> speedup
-            (~2,675 SFTs/s single-core, 0.26 MB traced RAM).
-          </p>
-        </div>
-      </div>
     </section>
 
     <section id="figures">
-      <h2>Published O4a &amp; Synthetic Validation Figures</h2>
+      <h2>Published LIGO O4a &amp; Validation Figure Gallery</h2>
 
       <div class="figure-card">
-        <img src="assets/published_results/o4a_h1_l1_fractional_amplitude_residual.png" alt="Published LIGO O4a fractional amplitude residuals across 18 injections" loading="lazy">
+        <img src="assets/published_results/o4a_h1_l1_fractional_amplitude_residual.png" alt="Published Figure 6: O4a fractional amplitude residuals" loading="lazy">
         <div class="figure-caption">
-          <strong>Published Figure 6 (CQG 2026, CC BY 4.0) &mdash; Fractional Amplitude Residuals &delta;h<sub>0</sub>/h<sub>0</sub>.</strong>
+          <strong>Figure 2 (Published CQG Fig. 6, CC BY 4.0) &mdash; Fractional Amplitude Residuals &delta;h<sub>0</sub>/h<sub>0</sub>.</strong>
           Across all 18 O4a hardware injections in H1 (&minus;0.017 &plusmn; 0.005) and L1 (&minus;0.0227 &plusmn; 0.0045).
         </div>
         <div class="figure-links">
@@ -206,10 +244,10 @@
       </div>
 
       <div class="figure-card">
-        <img src="assets/published_results/o4a_h1_l1_timing_offset_18_injections.png" alt="Published LIGO O4a timing offsets across 18 injections" loading="lazy">
+        <img src="assets/published_results/o4a_h1_l1_timing_offset_18_injections.png" alt="Published Figure 8: O4a timing offsets across 18 injections" loading="lazy">
         <div class="figure-caption">
-          <strong>Published Figure 8 (CQG 2026, CC BY 4.0) &mdash; Equivalent Interferometer Timing Offsets &Delta;t.</strong>
-          H1 (&minus;3.1 &plusmn; 0.8 &mu;s) and L1 (&minus;5.8 &plusmn; 0.7 &mu;s) across 12.43&ndash;2991.09 Hz.
+          <strong>Figure 3 (Published CQG Fig. 8, CC BY 4.0) &mdash; Equivalent Interferometer Timing Offsets &Delta;t.</strong>
+          H1 (&minus;3.1 &plusmn; 0.8 &mu;s) and L1 (&minus;5.8 &plusmn; 0.7 &mu;s) across 12.43&ndash;2,991.09 Hz.
         </div>
         <div class="figure-links">
           <a href="assets/published_results/o4a_h1_l1_timing_offset_18_injections.png">PNG</a>
@@ -217,11 +255,11 @@
       </div>
 
       <div class="figure-card">
-        <img src="assets/published_results/o4a_three_method_h0_comparison_magnified.png" alt="Published LIGO O4a three-method amplitude comparison" loading="lazy">
+        <img src="assets/published_results/o4a_three_method_h0_comparison_magnified.png" alt="Published Figure 17: Three-method amplitude precision comparison" loading="lazy">
         <div class="figure-caption">
-          <strong>Published Figure 17 (CQG 2026, CC BY 4.0) &mdash; Three-Method Relative Amplitude Comparison.</strong>
+          <strong>Figure 4 (Published CQG Fig. 17, CC BY 4.0) &mdash; Three-Method Relative Amplitude Comparison.</strong>
           Templated matched filter (green circles) vs. &Fscr;-statistic (blue triangles) and Bayesian <code>CWInPy</code>
-          (red inverted triangles), demonstrating ~1.8&times; tighter h<sub>0</sub> uncertainty.
+          (red inverted triangles), illustrating ~1.8&times; tighter h<sub>0</sub> uncertainty.
         </div>
         <div class="figure-links">
           <a href="assets/published_results/o4a_three_method_h0_comparison_magnified.png">PNG</a>
@@ -230,10 +268,34 @@
 
       <div class="grid-2">
         <div class="figure-card">
-          <img src="assets/synthetic_validation/monte_carlo_validation.png" alt="200-trial synthetic Monte Carlo statistical validation" loading="lazy">
+          <img src="assets/published_results/o4a_h1_l1_gated_vs_ungated_h0.png" alt="Published Figure 9: Gated vs ungated h0 recovery" loading="lazy">
           <div class="figure-caption">
-            <strong>Synthetic Validation &mdash; 200-Trial Monte Carlo Pull Calibration.</strong>
-            Verifies unbiased pulls (mean z &isin; [&minus;0.05, +0.02], 1&sigma; coverage 68.0&ndash;69.5%) and coherent SNR &prop; &radic;N<sub>SFT</sub> scaling.
+            <strong>Figure 5 (Published CQG Fig. 9, CC BY 4.0) &mdash; Gated vs. Ungated h<sub>0</sub> Verification.</strong>
+            Confirms self-gating suppresses non-Gaussian glitches without biasing CW amplitude recovery.
+          </div>
+          <div class="figure-links">
+            <a href="assets/published_results/o4a_h1_l1_gated_vs_ungated_h0.png">PNG</a>
+          </div>
+        </div>
+        <div class="figure-card">
+          <img src="assets/published_results/o4a_inj06_inj08_cumulative_snr.png" alt="Published strong vs weak injection cumulative SNR" loading="lazy">
+          <div class="figure-caption">
+            <strong>Figure 6 (Published O4a) &mdash; Strong vs. Weak Signal Cumulative SNR Convergence.</strong>
+            Tracks coherent &radic;T accumulation for strong (Inj. 6) vs. faint (Inj. 8) hardware injections across O4a.
+          </div>
+          <div class="figure-links">
+            <a href="assets/published_results/o4a_inj06_inj08_cumulative_snr.png">PNG</a>
+            <a href="assets/published_results/o4a_inj06_inj08_h0_convergence.png">h<sub>0</sub> Convergence PNG</a>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="figure-card">
+          <img src="assets/synthetic_validation/monte_carlo_validation.png" alt="200-trial synthetic Monte Carlo validation" loading="lazy">
+          <div class="figure-caption">
+            <strong>Figure 7 &mdash; 200-Trial Synthetic Monte Carlo Pull Calibration.</strong>
+            Verifies unbiased Gaussian pulls and exact coherent SNR &prop; &radic;N<sub>SFT</sub> scaling.
           </div>
           <div class="figure-links">
             <a href="assets/synthetic_validation/monte_carlo_validation.png">PNG</a>
@@ -243,8 +305,8 @@
         <div class="figure-card">
           <img src="assets/benchmarks/benchmark_scaling.png" alt="Local algorithmic scaling benchmarks" loading="lazy">
           <div class="figure-caption">
-            <strong>Measured Local Benchmarks.</strong>
-            837&times; O(N) IVW speedup and 1,504&times; O(N log M) segment-lookup speedup on Apple Silicon (verified numerically identical).
+            <strong>Figure 8 &mdash; Measured Local Algorithmic Benchmarks.</strong>
+            837&times; O(N) IVW speedup and 1,504&times; O(N log M) segment-lookup speedup on Apple Silicon.
           </div>
           <div class="figure-links">
             <a href="assets/benchmarks/benchmark_scaling.png">PNG</a>
@@ -255,14 +317,14 @@
     </section>
 
     <section id="methodology">
-      <h2>Phase-to-Timing Precision Explorer</h2>
+      <h2>Mathematical Methodology &amp; Interactive Phase-to-Timing Explorer</h2>
       <div class="formula-box">
         &Delta;t = &Delta;&phi; / (2&pi; f<sub>0</sub>), &nbsp;&nbsp;&nbsp;&nbsp; &sigma;<sub>&Delta;t</sub> = &sigma;<sub>&Delta;&phi;</sub> / (2&pi; f<sub>0</sub>)
       </div>
       <p>
-        Explore how a fixed coherent phase residual &Delta;&phi; translates into equivalent interferometer timing offset
-        &Delta;t across LIGO's continuous-wave injection band (12.43&ndash;2,991.09 Hz): higher-frequency injections
-        act as ultra-sensitive sub-microsecond timing probes.
+        Explore how a coherent phase residual &Delta;&phi; translates into equivalent interferometer timing offset
+        &Delta;t across LIGO's O4 CW injection band (12.43&ndash;2,991.09 Hz). Full matched-filter derivations live in
+        <a href="https://github.com/preetb1199/cw-templated-pipeline/blob/main/docs/mathematical_formulation.md">docs/mathematical_formulation.md</a>.
       </p>
       <div class="calc-card">
         <label for="freqSlider"><strong>Injection Frequency f<sub>0</sub>:</strong> <span id="freqVal">1000</span> Hz</label>
@@ -278,26 +340,42 @@
       </div>
     </section>
 
+    <section id="limitations">
+      <h2>Scientific Limitations &amp; Data Governance Disclosures</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Scope Area</th><th>Explicit Boundary &amp; Caveat</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><strong>Known-Polarization Assumption</strong></td><td>The ~1.8&times; precision gain applies specifically to hardware-injection verification where (&cos;&iota;, &psi;) are known; blind astrophysical CW searches must still marginalize or maximize over unknown orientation parameters.</td></tr>
+            <tr><td><strong>Low-SNR Ricean Regime</strong></td><td>Below coherent SNR &lt; 3.0, amplitude and phase estimators enter the non-Gaussian Ricean regime (explicitly flagged via <code>LOW_SNR_WARNING_THRESHOLD = 3.0</code>).</td></tr>
+            <tr><td><strong>Data Governance &amp; IGWN Access</strong></td><td>Zero proprietary LIGO strain data, SFTs, or restricted injection catalogs are bundled; live real-archive ingestion requires authorized IGWN credentials and LALSuite/JPL ephemerides.</td></tr>
+            <tr><td><strong>External Comparison Pipelines</strong></td><td><code>lalpulsar_ComputeFstatistic_v2</code> and Bayesian <code>CWInPy</code> belong to their respective external authors and frameworks and are not bundled in this MIT package.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
     <section id="reproduce">
-      <h2>60-Second Standalone Quickstart (100% Synthetic)</h2>
-      <p>No proprietary LIGO strain data or LALSuite installation is required to install and run the full synthetic verification pipeline:</p>
+      <h2>Reproducibility &amp; 60-Second Synthetic Quick Start</h2>
 <pre>git clone https://github.com/preetb1199/cw-templated-pipeline.git
 cd cw-templated-pipeline
 python3 -m venv .venv &amp;&amp; source .venv/bin/activate
 pip install -e ".[viz,dev]"
 
-# Fast synthetic paired H1/L1 Gated &amp; Ungated showcase (~15 s)
+# Full paired synthetic H1/L1 Gated &amp; Ungated showcase (~15 s, zero proprietary data)
 cw-templated demo --output-dir ./demo_output --epochs 24 --workers 1 --seed 2026
 
-# Verify lint, strict typing, and test suite
+# Lint, strict mypy typing, and full pytest verification suite
 ruff check src tests scripts &amp;&amp; mypy src &amp;&amp; pytest -q</pre>
       <p>
-        Related open-source LIGO software: <a href="https://github.com/preetb1199/CalculateSNRg_Python"><code>CalculateSNRg_Python</code></a>
+        Companion open-source LIGO software: <a href="https://github.com/preetb1199/CalculateSNRg_Python"><code>CalculateSNRg_Python</code></a>
         (grouped semi-coherent CW search SNR, detection statistics, and template spacings).
       </p>
     </section>
 
-    <section id="citation">
+    <section id="author">
       <h2>Citation &amp; Acknowledgments</h2>
 <pre>@article{Baxi2026CQG,
   author        = {Baxi, Preet and Leviton, Jessica and Morag, Eilam and Pitkin, Matthew and Riles, Keith},
@@ -316,7 +394,8 @@ ruff check src tests scripts &amp;&amp; mypy src &amp;&amp; pytest -q</pre>
         Supported in part by NSF Awards <code>PHY-2110181</code>, <code>PHY-2408883</code>, and NSF LIGO Laboratory
         (<code>PHY-0757058</code>, <code>PHY-0823459</code>). &middot;
         <a href="https://www.preet-baxi.com/">Preet Baxi</a> &middot;
-        <a href="https://www.preet-baxi.com/publications.html#cqg-2026">Publications</a>
+        <a href="https://www.preet-baxi.com/research/">All Research</a> &middot;
+        <a href="LIGO_CW_RESEARCH_OVERVIEW.pdf">1-Page Overview (PDF)</a>
       </p>
     </section>
   </main>

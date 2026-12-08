@@ -8,6 +8,15 @@
 [![CQG DOI](https://img.shields.io/badge/CQG%202026-10.1088%2F1361--6382%2Fae7adb-006699.svg)](https://doi.org/10.1088/1361-6382/ae7adb)
 [![arXiv:2601.09918](https://img.shields.io/badge/arXiv-2601.09918-b31b1b.svg)](https://arxiv.org/abs/2601.09918)
 [![License: MIT](https://img.shields.io/badge/code%20license-MIT-yellow.svg)](LICENSE)
+[![Project Webpage](https://img.shields.io/badge/project%20webpage-live-3B6EA5.svg)](https://www.preet-baxi.com/cw-templated-pipeline/)
+
+<p align="center">
+  <a href="https://www.preet-baxi.com/cw-templated-pipeline/">Project Webpage</a> &middot;
+  <a href="docs/LIGO_CW_RESEARCH_OVERVIEW.pdf">1-Page Research Overview (PDF)</a> &middot;
+  <a href="docs/mathematical_formulation.md">Mathematical Foundations</a> &middot;
+  <a href="docs/architecture.md">Architecture</a> &middot;
+  <a href="docs/figure_gallery.md">17-Figure Gallery</a>
+</p>
 
 **`cw-templated-pipeline`** is an open-source, strictly typed Python scientific software package implementing the **Coherent Frequency-Domain Templated Matched-Filter Method** for verifying continuous-wave (CW) gravitational-wave hardware injections in Advanced LIGO (**H1** Hanford and **L1** Livingston). By coherently projecting narrowband `1800 s` Short Fourier Transforms (SFTs) onto phase- and amplitude-modulated isolated and binary templates, the pipeline measures strain-amplitude calibration accuracy, self-gating integrity, and microsecond interferometer timing coherence across tens of billions of signal cycles.
 
